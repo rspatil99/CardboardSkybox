@@ -63,6 +63,7 @@ class SkyboxRenderer(
     private val eyeMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
+    private val texMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
 
     fun setVideoAspect(width: Int, height: Int) {
         if (width > 0 && height > 0) {
@@ -95,6 +96,7 @@ class SkyboxRenderer(
             if (frameAvailable) {
                 frameAvailable = false
                 st.updateTexImage()
+                st.getTransformMatrix(texMatrix)
             }
         }
 
@@ -155,6 +157,7 @@ class SkyboxRenderer(
         // Draw video screen / sphere
         GLES30.glUseProgram(videoProgram)
         GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(videoProgram, "uMvp"), 1, false, mvpMatrix, 0)
+        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(videoProgram, "uTexMatrix"), 1, false, texMatrix, 0)
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexId)
@@ -223,8 +226,9 @@ class SkyboxRenderer(
             val startLon = if (vrMode == VrMode.VR_180_SBS) -PI / 2.0 else -PI
 
             for (r in 0..rings) {
-                val v = r.toFloat() / rings
-                val theta = v * PI
+                val frac = r.toFloat() / rings
+                val v = 1.0f - frac
+                val theta = frac * PI
                 for (s in 0..sectors) {
                     val u = s.toFloat() / sectors
                     val phi = startLon + u * maxLon
@@ -251,8 +255,8 @@ class SkyboxRenderer(
             val screenHeight = (radius * arcAngle) / videoAspect
 
             for (row in 0..1) {
-                val v = row.toFloat()
-                val y = (0.5f - v) * screenHeight + 0.35f
+                val v = 1.0f - row.toFloat()
+                val y = (0.5f - row.toFloat()) * screenHeight + 0.35f
                 for (col in 0..cols) {
                     val u = col.toFloat() / cols
                     val angle = (u - 0.5f) * arcAngle
@@ -366,10 +370,12 @@ class SkyboxRenderer(
             in vec2 vUv;
             out vec4 fragColor;
             uniform samplerExternalOES uTex;
+            uniform mat4 uTexMatrix;
             uniform vec2 uUvScale;
             uniform vec2 uUvOffset;
             void main() {
-                vec2 uv = vUv * uUvScale + uUvOffset;
+                vec2 baseUv = vUv * uUvScale + uUvOffset;
+                vec2 uv = (uTexMatrix * vec4(baseUv, 0.0, 1.0)).xy;
                 fragColor = texture(uTex, uv);
             }
             """.trimIndent()
