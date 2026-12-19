@@ -6,14 +6,12 @@
     android:background="@android:color/black"
     android:keepScreenOn="true">
 
-    <!-- Normal 2D Landscape Video Player -->
-    <androidx.media3.ui.PlayerView
-        android:id="@+id/playerView"
+    <!-- Normal 2D Landscape Video Surface -->
+    <SurfaceView
+        android:id="@+id/surfaceView2d"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        app:resize_mode="fit"
-        app:show_buffering="when_playing"
-        app:use_controller="true" />
+        android:layout_gravity="center" />
 
     <!-- Cardboard VR Stereo GLSurfaceView (hidden until Enter VR is tapped) -->
     <android.opengl.GLSurfaceView
@@ -40,7 +38,7 @@
         android:background="#99090D16"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="14dp"
+        android:paddingHorizontal="12dp"
         android:paddingVertical="8dp">
 
         <com.google.android.material.button.MaterialButton
@@ -115,20 +113,47 @@
 
     </LinearLayout>
 
-    <!-- Floating Bottom-Right Popup "Enter VR" Pill (always visible even if topBar is toggled) -->
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/fabEnterVr"
-        android:layout_width="wrap_content"
-        android:layout_height="46dp"
-        android:layout_gravity="bottom|end"
-        android:layout_marginEnd="20dp"
-        android:layout_marginBottom="68dp"
-        android:backgroundTint="#8B5CF6"
-        android:elevation="8dp"
-        android:text="🕶 Enter VR"
-        android:textColor="#FFFFFF"
-        android:textSize="14sp"
-        android:textStyle="bold"
-        app:cornerRadius="22dp" />
+    <!-- Bottom 2D Playback Bar + Floating Enter VR Popup -->
+    <LinearLayout
+        android:id="@+id/bottomBar2d"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#99090D16"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="8dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnPlayPause2d"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginEnd="8dp"
+            android:backgroundTint="#1E293B"
+            android:text="▶ / ❚❚"
+            android:textColor="#F8FAFC"
+            android:textSize="12sp"
+            app:cornerRadius="10dp" />
+
+        <SeekBar
+            android:id="@+id/sbSeek2d"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/fabEnterVr"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginStart="10dp"
+            android:backgroundTint="#8B5CF6"
+            android:text="🕶 Enter VR"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            app:cornerRadius="20dp" />
+
+    </LinearLayout>
 
 </FrameLayout>

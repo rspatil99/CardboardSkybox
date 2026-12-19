@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Build
@@ -17,6 +18,7 @@ import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -26,20 +28,14 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 import com.cardboard.skybox.databinding.ActivityMainPlayerBinding
 
 class MainPlayerActivity : AppCompatActivity() {
@@ -51,8 +47,10 @@ class MainPlayerActivity : AppCompatActivity() {
     private lateinit var gestureDetector: GestureDetector
     private lateinit var cameraPassthrough: CameraPassthrough
 
-    private var exoPlayer: ExoPlayer? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var isMediaPrepared = false
     private var vrVideoSurface: Surface? = null
+    private var surface2dReady = false
     private var camSurfaceTexture: SurfaceTexture? = null
     private val mediaProxy = LocalMediaProxy()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -62,6 +60,20 @@ class MainPlayerActivity : AppCompatActivity() {
     private var currentMode = VrMode.CINEMA_2D
     private var sshKeyText = ""
     private var hasMediaLoaded = false
+    private var controls2dVisible = true
+
+    private val seekUpdateRunnable = object : Runnable {
+        override fun run() {
+            val mp = mediaPlayer
+            if (mp != null && isMediaPrepared && !inVrMode) {
+                val dur = mp.duration.coerceAtLeast(1)
+                val pos = mp.currentPosition.coerceIn(0, dur)
+                binding.sbSeek2d.max = dur
+                binding.sbSeek2d.progress = pos
+            }
+            mainHandler.postDelayed(this, 500L)
+        }
+    }
 
     private val pickVideoLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -108,14 +120,34 @@ class MainPlayerActivity : AppCompatActivity() {
         else Toast.makeText(this, "Camera permission denied", Toast.LENGTH_SHORT).show()
     }
 
-    @OptIn(UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Save any unexpected crash so we can show it instead of silent close
+        val prefs = getSharedPreferences("skybox_optics", Context.MODE_PRIVATE)
+        val prevCrash = prefs.getString("last_crash", null)
+        if (!prevCrash.isNullOrEmpty()) {
+            prefs.edit().remove("last_crash").apply()
+            AlertDialog.Builder(this)
+                .setTitle("Previous Crash Log")
+                .setMessage(prevCrash)
+                .setPositiveButton("OK", null)
+                .show()
+        }
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val msg = "${throwable.javaClass.simpleName}: ${throwable.message}\n" +
+                    throwable.stackTrace.take(8).joinToString("\n")
+                prefs.edit().putString("last_crash", msg).commit()
+            } catch (_: Exception) {}
+            prevHandler?.uncaughtException(thread, throwable)
+        }
+
         binding = ActivityMainPlayerBinding.inflate(layoutInflater)
         setContentView(binding.root)
         hideSystemUi()
 
-        val prefs = getSharedPreferences("skybox_optics", Context.MODE_PRIVATE)
         val initEye = prefs.getFloat("eye_shift", 0f)
         val initZoom = prefs.getFloat("optics_zoom", 1.18f)
         val initK1 = prefs.getFloat("optics_k1", 0.12f)
@@ -137,34 +169,18 @@ class MainPlayerActivity : AppCompatActivity() {
         headTracker = HeadTracker(this)
         cameraPassthrough = CameraPassthrough(this)
 
-        // Initialize ExoPlayer right away in 2D landscape mode
-        exoPlayer = ExoPlayer.Builder(this).build().also { ep ->
-            ep.repeatMode = Player.REPEAT_MODE_ONE
-            ep.addListener(object : Player.Listener {
-                override fun onVideoSizeChanged(videoSize: VideoSize) {
-                    renderer.setVideoAspect(videoSize.width, videoSize.height)
+        binding.surfaceView2d.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                surface2dReady = true
+                if (!inVrMode) {
+                    runCatching { mediaPlayer?.setSurface(holder.surface) }
                 }
-
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY) {
-                        hasMediaLoaded = true
-                        binding.tvStatus2d.text = "Playing — Tap 'Enter VR' anytime"
-                        if (inVrMode) {
-                            vrMenu.isVisible = false
-                            vrMenu.dirty = true
-                        }
-                    }
-                }
-
-                override fun onPlayerError(error: PlaybackException) {
-                    val msg = "Playback error: ${error.errorCodeName}"
-                    binding.tvStatus2d.text = msg
-                    vrMenu.setStatus(msg)
-                    Toast.makeText(this@MainPlayerActivity, msg, Toast.LENGTH_LONG).show()
-                }
-            })
-            binding.playerView.player = ep
-        }
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                surface2dReady = false
+            }
+        })
 
         vrMenu = VrMenuCanvas(
             onPlayVideo = { uri -> playUriOrYouTube(uri) },
@@ -226,7 +242,9 @@ class MainPlayerActivity : AppCompatActivity() {
         ) { surface ->
             vrVideoSurface = surface
             if (inVrMode) {
-                runOnUiThread { exoPlayer?.setVideoSurface(surface) }
+                runOnUiThread {
+                    runCatching { mediaPlayer?.setSurface(surface) }
+                }
             }
         }
         renderer.setOptics(initEye, initZoom, initK1)
@@ -239,7 +257,6 @@ class MainPlayerActivity : AppCompatActivity() {
         setup2dControls()
         requestVideoPermissionIfNeeded()
 
-        // Handle "Open with Cardboard Skybox"
         if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
             playUri(intent.data.toString())
         }
@@ -251,7 +268,13 @@ class MainPlayerActivity : AppCompatActivity() {
             }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (!inVrMode) return false
+                if (!inVrMode) {
+                    controls2dVisible = !controls2dVisible
+                    val vis = if (controls2dVisible) View.VISIBLE else View.GONE
+                    binding.topBar2d.visibility = vis
+                    binding.bottomBar2d.visibility = vis
+                    return true
+                }
                 if (vrMenu.isVisible) {
                     if (!vrMenu.clickHovered()) {
                         vrMenu.isVisible = false
@@ -275,6 +298,8 @@ class MainPlayerActivity : AppCompatActivity() {
                 }
             }
         })
+
+        mainHandler.post(seekUpdateRunnable)
     }
 
     private fun setup2dControls() {
@@ -297,6 +322,18 @@ class MainPlayerActivity : AppCompatActivity() {
             updateModeButtonText()
         }
 
+        binding.btnPlayPause2d.setOnClickListener { togglePlayPause() }
+
+        binding.sbSeek2d.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser && isMediaPrepared) {
+                    runCatching { mediaPlayer?.seekTo(progress) }
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
         binding.btnEnterVr.setOnClickListener { enterVrMode() }
         binding.fabEnterVr.setOnClickListener { enterVrMode() }
     }
@@ -315,15 +352,14 @@ class MainPlayerActivity : AppCompatActivity() {
 
     private fun enterVrMode() {
         inVrMode = true
-        binding.playerView.player = null
-        binding.playerView.visibility = View.GONE
+        binding.surfaceView2d.visibility = View.GONE
         binding.topBar2d.visibility = View.GONE
-        binding.fabEnterVr.visibility = View.GONE
+        binding.bottomBar2d.visibility = View.GONE
 
         binding.glSurfaceView.visibility = View.VISIBLE
         binding.vrDivider.visibility = View.VISIBLE
         binding.glSurfaceView.onResume()
-        vrVideoSurface?.let { exoPlayer?.setVideoSurface(it) }
+        vrVideoSurface?.let { s -> runCatching { mediaPlayer?.setSurface(s) } }
         headTracker.start()
         vrMenu.isVisible = !hasMediaLoaded
         vrMenu.dirty = true
@@ -336,10 +372,13 @@ class MainPlayerActivity : AppCompatActivity() {
         binding.glSurfaceView.visibility = View.GONE
         binding.vrDivider.visibility = View.GONE
 
-        binding.playerView.visibility = View.VISIBLE
+        binding.surfaceView2d.visibility = View.VISIBLE
+        controls2dVisible = true
         binding.topBar2d.visibility = View.VISIBLE
-        binding.fabEnterVr.visibility = View.VISIBLE
-        binding.playerView.player = exoPlayer
+        binding.bottomBar2d.visibility = View.VISIBLE
+        if (surface2dReady) {
+            runCatching { mediaPlayer?.setSurface(binding.surfaceView2d.holder.surface) }
+        }
     }
 
     private fun showUrlDialog() {
@@ -575,17 +614,44 @@ class MainPlayerActivity : AppCompatActivity() {
     }
 
     private fun playUri(uriStr: String) {
-        val ep = exoPlayer ?: return
         try {
+            isMediaPrepared = false
             binding.tvStatus2d.text = "Loading video..."
-            if (inVrMode) {
-                vrVideoSurface?.let { ep.setVideoSurface(it) }
-            } else {
-                binding.playerView.player = ep
+            mediaPlayer?.release()
+            val mp = MediaPlayer().apply {
+                isLooping = true
+                val targetSurf = if (inVrMode) vrVideoSurface else if (surface2dReady) binding.surfaceView2d.holder.surface else null
+                if (targetSurf != null) setSurface(targetSurf)
+
+                if (uriStr.startsWith("http://") || uriStr.startsWith("https://")) {
+                    setDataSource(uriStr)
+                } else {
+                    setDataSource(this@MainPlayerActivity, Uri.parse(uriStr))
+                }
+
+                setOnPreparedListener { player ->
+                    isMediaPrepared = true
+                    hasMediaLoaded = true
+                    renderer.setVideoAspect(player.videoWidth, player.videoHeight)
+                    player.start()
+                    binding.tvStatus2d.text = "Playing — Tap 'Enter VR' anytime"
+                    if (inVrMode) {
+                        vrMenu.isVisible = false
+                        vrMenu.dirty = true
+                    }
+                }
+
+                setOnErrorListener { _, what, extra ->
+                    val msg = "Video error ($what/$extra)"
+                    binding.tvStatus2d.text = msg
+                    vrMenu.setStatus(msg)
+                    Toast.makeText(this@MainPlayerActivity, msg, Toast.LENGTH_LONG).show()
+                    true
+                }
+
+                prepareAsync()
             }
-            ep.setMediaItem(MediaItem.fromUri(Uri.parse(uriStr)))
-            ep.prepare()
-            ep.playWhenReady = true
+            mediaPlayer = mp
         } catch (e: Exception) {
             val msg = "Open failed: ${e.message}"
             binding.tvStatus2d.text = msg
@@ -595,15 +661,17 @@ class MainPlayerActivity : AppCompatActivity() {
     }
 
     private fun togglePlayPause() {
-        val ep = exoPlayer ?: return
-        if (ep.isPlaying) ep.pause() else ep.play()
+        val mp = mediaPlayer ?: return
+        if (!isMediaPrepared) return
+        if (mp.isPlaying) mp.pause() else mp.start()
     }
 
     private fun seekDelta(deltaMs: Int) {
-        val ep = exoPlayer ?: return
-        val dur = ep.duration.coerceAtLeast(0L)
-        val next = (ep.currentPosition + deltaMs).coerceIn(0L, dur)
-        ep.seekTo(next)
+        val mp = mediaPlayer ?: return
+        if (!isMediaPrepared) return
+        val dur = mp.duration.coerceAtLeast(0)
+        val next = (mp.currentPosition + deltaMs).coerceIn(0, dur)
+        mp.seekTo(next)
     }
 
     private fun enablePassthrough(enable: Boolean) {
@@ -668,15 +736,16 @@ class MainPlayerActivity : AppCompatActivity() {
         headTracker.stop()
         cameraPassthrough.stop()
         if (inVrMode) binding.glSurfaceView.onPause()
-        exoPlayer?.pause()
+        if (isMediaPrepared) runCatching { mediaPlayer?.pause() }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        mainHandler.removeCallbacks(seekUpdateRunnable)
         cameraPassthrough.stop()
         mediaProxy.stop()
-        exoPlayer?.release()
-        exoPlayer = null
+        mediaPlayer?.release()
+        mediaPlayer = null
     }
 
     private fun hideSystemUi() {
