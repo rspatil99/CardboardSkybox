@@ -24,6 +24,7 @@ class SkyboxRenderer(
     private val headTracker: HeadTracker,
     private val vrMenu: VrMenuCanvas,
     private val distortionEnabled: Boolean = true,
+    private val onCameraSurfaceReady: (SurfaceTexture) -> Unit = {},
     private val onSurfaceReady: (Surface) -> Unit
 ) : GLSurfaceView.Renderer {
 
@@ -35,6 +36,8 @@ class SkyboxRenderer(
     private var videoAspect = 16f / 9f
     @Volatile
     private var meshDirty = false
+    @Volatile
+    var passthroughEnabled = false
 
     @Volatile
     private var eyeShift = 0f
@@ -54,9 +57,15 @@ class SkyboxRenderer(
     @Volatile
     private var frameAvailable = false
 
+    private var camSurfaceTexture: SurfaceTexture? = null
+    private var camTexId = 0
+    @Volatile
+    private var camFrameAvailable = false
+
     private var videoProgram = 0
     private var roomProgram = 0
     private var menuProgram = 0
+    private var camProgram = 0
     private var distortProgram = 0
 
     private var fboId = 0
@@ -90,6 +99,7 @@ class SkyboxRenderer(
     private val viewMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
     private val texMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+    private val camMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
 
     fun setVrMode(mode: VrMode) {
         vrMode = mode
@@ -111,6 +121,7 @@ class SkyboxRenderer(
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
 
         setupVideoTexture()
+        setupCameraTexture()
         setupShaders()
         setupFbo()
         setupMenuTextureAndMesh()
@@ -134,6 +145,13 @@ class SkyboxRenderer(
                 frameAvailable = false
                 st.updateTexImage()
                 st.getTransformMatrix(texMatrix)
+            }
+        }
+        camSurfaceTexture?.let { cst ->
+            if (passthroughEnabled && camFrameAvailable) {
+                camFrameAvailable = false
+                cst.updateTexImage()
+                cst.getTransformMatrix(camMatrix)
             }
         }
 
@@ -199,8 +217,24 @@ class SkyboxRenderer(
         Matrix.multiplyMM(viewMatrix, 0, eyeMatrix, 0, rot, 0)
         Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
-        // 1. Theater Room
-        if (vrMode != VrMode.VR_180_SBS && vrMode != VrMode.VR_360_MONO && vrMode != VrMode.VR_360_EAC) {
+        // 1. Passthrough Camera Background OR Theater Room
+        if (passthroughEnabled && vrMode != VrMode.VR_180_SBS && vrMode != VrMode.VR_360_MONO && vrMode != VrMode.VR_360_EAC) {
+            GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+            GLES30.glUseProgram(camProgram)
+            GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(camProgram, "uCamMatrix"), 1, false, camMatrix, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTexId)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(camProgram, "uTex"), 0)
+
+            quadVerts.position(0)
+            GLES30.glEnableVertexAttribArray(0)
+            GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 16, quadVerts)
+            quadVerts.position(2)
+            GLES30.glEnableVertexAttribArray(1)
+            GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 16, quadVerts)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        } else if (vrMode != VrMode.VR_180_SBS && vrMode != VrMode.VR_360_MONO && vrMode != VrMode.VR_360_EAC) {
             GLES30.glUseProgram(roomProgram)
             GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(roomProgram, "uMvp"), 1, false, mvpMatrix, 0)
             val rb = roomVerts ?: return
@@ -461,6 +495,22 @@ class SkyboxRenderer(
         onSurfaceReady(Surface(st))
     }
 
+    private fun setupCameraTexture() {
+        val tex = IntArray(1)
+        GLES30.glGenTextures(1, tex, 0)
+        camTexId = tex[0]
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTexId)
+        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+
+        val cst = SurfaceTexture(camTexId)
+        cst.setOnFrameAvailableListener { camFrameAvailable = true }
+        camSurfaceTexture = cst
+        onCameraSurfaceReady(cst)
+    }
+
     private fun setupFbo() {
         val fbos = IntArray(1)
         val texs = IntArray(1)
@@ -600,6 +650,32 @@ class SkyboxRenderer(
             out vec4 fragColor;
             uniform sampler2D uTex;
             void main() { fragColor = texture(uTex, vUv); }
+            """.trimIndent()
+        )
+
+        camProgram = linkProgram(
+            """
+            #version 300 es
+            layout(location = 0) in vec2 aPos;
+            layout(location = 1) in vec2 aUv;
+            out vec2 vUv;
+            void main() {
+                gl_Position = vec4(aPos, 0.0, 1.0);
+                vUv = aUv;
+            }
+            """.trimIndent(),
+            """
+            #version 300 es
+            #extension GL_OES_EGL_image_external_essl3 : require
+            precision mediump float;
+            in vec2 vUv;
+            out vec4 fragColor;
+            uniform samplerExternalOES uTex;
+            uniform mat4 uCamMatrix;
+            void main() {
+                vec2 uv = (uCamMatrix * vec4(vUv, 0.0, 1.0)).xy;
+                fragColor = texture(uTex, uv);
+            }
             """.trimIndent()
         )
 

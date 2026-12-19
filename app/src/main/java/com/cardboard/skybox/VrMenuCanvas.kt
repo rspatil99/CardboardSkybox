@@ -19,6 +19,7 @@ class VrMenuCanvas(
     private val onOpticsChanged: (eyeShift: Float, zoom: Float, k1: Float) -> Unit,
     private val onBrowseNetwork: (NetConfig, (Result<List<NetEntry>>) -> Unit) -> Unit,
     private val onPlayNetworkFile: (NetConfig, NetEntry) -> Unit,
+    private val onTogglePassthrough: (Boolean) -> Unit,
     initialEyeShift: Float = 0f,
     initialZoom: Float = 1.18f,
     initialK1: Float = 0.12f,
@@ -59,6 +60,12 @@ class VrMenuCanvas(
     private var urlText = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
     private var statusLine = "Look at any button (1.1s) or tap screen / Vol+ to click"
     private var autoAdjustLabel = "Auto 3s"
+    private var passthroughActive = false
+
+    fun setPassthroughActive(active: Boolean) {
+        passthroughActive = active
+        dirty = true
+    }
 
     private var eyeShift = initialEyeShift
     private var zoom = initialZoom
@@ -225,6 +232,10 @@ class VrMenuCanvas(
         buttons.add(UiButton("pb_fwd15", RectF(634f, 644f, 732f, 698f), "+15s") { onSeekDelta(15000) })
         buttons.add(UiButton("tab_optics", RectF(742f, 644f, 926f, 698f), "Irusu Optics", active = currentTab == Tab.OPTICS) {
             currentTab = if (currentTab == Tab.OPTICS) Tab.FOLDERS else Tab.OPTICS
+            dirty = true
+        })
+        buttons.add(UiButton("pb_cam", RectF(936f, 644f, 1090f, 698f), if (passthroughActive) "Cam: On" else "Cam: Off", active = passthroughActive) {
+            onTogglePassthrough(!passthroughActive)
             dirty = true
         })
         buttons.add(UiButton("pb_refresh", RectF(1100f, 644f, 1256f, 698f), "Refresh") {

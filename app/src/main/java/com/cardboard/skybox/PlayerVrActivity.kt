@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Build
@@ -42,12 +44,24 @@ class PlayerVrActivity : AppCompatActivity() {
     private val mediaProxy = LocalMediaProxy()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var autoAdjustInProgress = false
+    private lateinit var cameraPassthrough: CameraPassthrough
+    private var camSurfaceTexture: SurfaceTexture? = null
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
             vrMenu.setFolders(VideoLibrary.scanFolders(this))
+        }
+    }
+
+    private val camPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            enablePassthrough(true)
+        } else {
+            vrMenu.setStatus("Camera permission denied")
         }
     }
 
@@ -75,6 +89,7 @@ class PlayerVrActivity : AppCompatActivity() {
         )
 
         headTracker = HeadTracker(this)
+        cameraPassthrough = CameraPassthrough(this)
 
         vrMenu = VrMenuCanvas(
             onPlayVideo = { uri -> playUriOrYouTube(uri) },
@@ -124,6 +139,9 @@ class PlayerVrActivity : AppCompatActivity() {
                     }.start()
                 }
             },
+            onTogglePassthrough = { wantOn ->
+                runOnUiThread { enablePassthrough(wantOn) }
+            },
             initialEyeShift = initEye,
             initialZoom = initZoom,
             initialK1 = initK1,
@@ -135,7 +153,8 @@ class PlayerVrActivity : AppCompatActivity() {
         renderer = SkyboxRenderer(
             headTracker = headTracker,
             vrMenu = vrMenu,
-            distortionEnabled = true
+            distortionEnabled = true,
+            onCameraSurfaceReady = { cst -> camSurfaceTexture = cst }
         ) { surface ->
             videoSurface = surface
             if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
@@ -290,22 +309,46 @@ class PlayerVrActivity : AppCompatActivity() {
         }
     }
 
+    private fun enablePassthrough(enable: Boolean) {
+        if (!enable) {
+            renderer.passthroughEnabled = false
+            cameraPassthrough.stop()
+            vrMenu.setPassthroughActive(false)
+            vrMenu.setStatus("Camera passthrough off")
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            camPermLauncher.launch(Manifest.permission.CAMERA)
+            return
+        }
+        val cst = camSurfaceTexture ?: return
+        cameraPassthrough.start(cst)
+        renderer.passthroughEnabled = true
+        vrMenu.setPassthroughActive(true)
+        vrMenu.setStatus("Low-power wide camera passthrough on")
+    }
+
     override fun onResume() {
         super.onResume()
         hideSystemUi()
         binding.glSurfaceView.onResume()
         headTracker.start()
+        if (renderer.passthroughEnabled) {
+            camSurfaceTexture?.let { cameraPassthrough.start(it) }
+        }
     }
 
     override fun onPause() {
         super.onPause()
         headTracker.stop()
+        cameraPassthrough.stop()
         binding.glSurfaceView.onPause()
         exoPlayer?.pause()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        cameraPassthrough.stop()
         mediaProxy.stop()
         exoPlayer?.release()
         exoPlayer = null
