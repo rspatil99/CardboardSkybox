@@ -61,7 +61,7 @@ class SkyboxRenderer(
 
     private var fboId = 0
     private var fboTexId = 0
-    private val fboSize = 1024
+    private val fboSize = 1600
 
     private var menuTexId = 0
     private var menuVerts: FloatBuffer? = null
@@ -200,7 +200,7 @@ class SkyboxRenderer(
         Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
         // 1. Theater Room
-        if (vrMode != VrMode.VR_180_SBS && vrMode != VrMode.VR_360_MONO) {
+        if (vrMode != VrMode.VR_180_SBS && vrMode != VrMode.VR_360_MONO && vrMode != VrMode.VR_360_EAC) {
             GLES30.glUseProgram(roomProgram)
             GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(roomProgram, "uMvp"), 1, false, mvpMatrix, 0)
             val rb = roomVerts ?: return
@@ -217,6 +217,7 @@ class SkyboxRenderer(
         GLES30.glUseProgram(videoProgram)
         GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(videoProgram, "uMvp"), 1, false, mvpMatrix, 0)
         GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(videoProgram, "uTexMatrix"), 1, false, texMatrix, 0)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(videoProgram, "uIsEac"), if (vrMode == VrMode.VR_360_EAC) 1 else 0)
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexId)
@@ -352,7 +353,7 @@ class SkyboxRenderer(
         val verts = ArrayList<Float>()
         val idx = ArrayList<Short>()
 
-        if (vrMode == VrMode.VR_180_SBS || vrMode == VrMode.VR_360_MONO) {
+        if (vrMode == VrMode.VR_180_SBS || vrMode == VrMode.VR_360_MONO || vrMode == VrMode.VR_360_EAC) {
             val radius = 12f
             val rings = 32
             val sectors = 48
@@ -488,9 +489,11 @@ class SkyboxRenderer(
             layout(location = 1) in vec2 aUv;
             uniform mat4 uMvp;
             out vec2 vUv;
+            out vec3 vDir;
             void main() {
                 gl_Position = uMvp * vec4(aPos, 1.0);
                 vUv = aUv;
+                vDir = aPos;
             }
             """.trimIndent(),
             """
@@ -498,13 +501,59 @@ class SkyboxRenderer(
             #extension GL_OES_EGL_image_external_essl3 : require
             precision mediump float;
             in vec2 vUv;
+            in vec3 vDir;
             out vec4 fragColor;
             uniform samplerExternalOES uTex;
             uniform mat4 uTexMatrix;
             uniform vec2 uUvScale;
             uniform vec2 uUvOffset;
+            uniform int uIsEac;
+
+            vec2 eacUv(vec3 dir) {
+                vec3 d = normalize(dir);
+                vec3 ad = abs(d);
+                float PI = 3.14159265;
+                float u = 0.0;
+                float v = 0.0;
+                vec2 tile = vec2(0.0);
+                if (ad.x >= ad.y && ad.x >= ad.z) {
+                    if (d.x > 0.0) { // Right (+X): tile (2, 1)
+                        u = atan(d.z, d.x);
+                        v = atan(d.y, d.x);
+                        tile = vec2(2.0, 1.0);
+                    } else { // Left (-X): tile (0, 1)
+                        u = atan(-d.z, -d.x);
+                        v = atan(d.y, -d.x);
+                        tile = vec2(0.0, 1.0);
+                    }
+                } else if (ad.z >= ad.x && ad.z >= ad.y) {
+                    if (d.z < 0.0) { // Front (-Z): tile (1, 1)
+                        u = atan(d.x, -d.z);
+                        v = atan(d.y, -d.z);
+                        tile = vec2(1.0, 1.0);
+                    } else { // Back (+Z): tile (1, 0) rotated 90
+                        u = atan(d.y, d.z);
+                        v = atan(d.x, d.z);
+                        tile = vec2(1.0, 0.0);
+                    }
+                } else {
+                    if (d.y < 0.0) { // Down (-Y): tile (0, 0)
+                        u = atan(d.z, -d.y);
+                        v = atan(-d.x, -d.y);
+                        tile = vec2(0.0, 0.0);
+                    } else { // Up (+Y): tile (2, 0)
+                        u = atan(-d.z, d.y);
+                        v = atan(d.x, d.y);
+                        tile = vec2(2.0, 0.0);
+                    }
+                }
+                vec2 local = vec2(u, v) * (2.0 / PI) + 0.5;
+                local = clamp(local, 0.002, 0.998);
+                return vec2((tile.x + local.x) / 3.0, (tile.y + local.y) / 2.0);
+            }
+
             void main() {
-                vec2 baseUv = vUv * uUvScale + uUvOffset;
+                vec2 baseUv = (uIsEac == 1) ? eacUv(vDir) : (vUv * uUvScale + uUvOffset);
                 vec2 uv = (uTexMatrix * vec4(baseUv, 0.0, 1.0)).xy;
                 fragColor = texture(uTex, uv);
             }

@@ -141,13 +141,13 @@ class VrMenuCanvas(
         buttons.clear()
 
         // Top Bar Tabs & Mode
-        buttons.add(UiButton("tab_folders", RectF(28f, 22f, 210f, 76f), "Folders", active = currentTab == Tab.FOLDERS) {
+        buttons.add(UiButton("tab_folders", RectF(24f, 22f, 174f, 76f), "Folders", active = currentTab == Tab.FOLDERS) {
             currentTab = Tab.FOLDERS
             scrollOffset = 0
             folders = onRefreshFolders()
             dirty = true
         })
-        buttons.add(UiButton("tab_url", RectF(224f, 22f, 430f, 76f), "Paste / URL", active = currentTab == Tab.URL) {
+        buttons.add(UiButton("tab_url", RectF(184f, 22f, 354f, 76f), "Paste / URL", active = currentTab == Tab.URL) {
             currentTab = Tab.URL
             dirty = true
         })
@@ -157,19 +157,20 @@ class VrMenuCanvas(
             VrMode.CINEMA_3D_SBS to "3D SBS",
             VrMode.CINEMA_3D_TB to "3D TB",
             VrMode.VR_180_SBS to "180°",
-            VrMode.VR_360_MONO to "360°"
+            VrMode.VR_360_MONO to "360°",
+            VrMode.VR_360_EAC to "EAC"
         )
-        var mx = 460f
+        var mx = 370f
         for ((mode, label) in modes) {
-            buttons.add(UiButton("mode_${mode.name}", RectF(mx, 22f, mx + 108f, 76f), label, active = currentMode == mode) {
+            buttons.add(UiButton("mode_${mode.name}", RectF(mx, 22f, mx + 106f, 76f), label, active = currentMode == mode) {
                 currentMode = mode
                 onModeSelected(mode)
                 dirty = true
             })
-            mx += 118f
+            mx += 114f
         }
 
-        buttons.add(UiButton("hide_menu", RectF(1090f, 22f, 1252f, 76f), "Hide Menu", accent = true) {
+        buttons.add(UiButton("hide_menu", RectF(1070f, 22f, 1254f, 76f), "Hide Menu", accent = true) {
             onToggleMenu()
             dirty = true
         })

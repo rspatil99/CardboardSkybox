@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaPlayer
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Build
@@ -18,8 +17,15 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import com.cardboard.skybox.databinding.ActivityPlayerVrBinding
 
 class PlayerVrActivity : AppCompatActivity() {
@@ -29,7 +35,7 @@ class PlayerVrActivity : AppCompatActivity() {
     private lateinit var vrMenu: VrMenuCanvas
     private lateinit var renderer: SkyboxRenderer
     private lateinit var gestureDetector: GestureDetector
-    private var mediaPlayer: MediaPlayer? = null
+    private var exoPlayer: ExoPlayer? = null
     private var videoSurface: Surface? = null
 
     private val permLauncher = registerForActivityResult(
@@ -54,11 +60,10 @@ class PlayerVrActivity : AppCompatActivity() {
         headTracker = HeadTracker(this)
 
         vrMenu = VrMenuCanvas(
-            onPlayVideo = { uri -> runOnUiThread { playUri(uri) } },
+            onPlayVideo = { uri -> playUriOrYouTube(uri) },
             onPasteAndPlay = {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val item = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                item
+                cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
             },
             onModeSelected = { mode -> renderer.setVrMode(mode) },
             onTogglePlayPause = { runOnUiThread { togglePlayPause() } },
@@ -138,46 +143,71 @@ class PlayerVrActivity : AppCompatActivity() {
         }
     }
 
+    private fun playUriOrYouTube(uriStr: String) {
+        if (YouTubeUrlHelper.isYouTubeUrl(uriStr)) {
+            vrMenu.setStatus("Resolving YouTube stream...")
+            Thread {
+                val resolved = YouTubeUrlHelper.resolveDirectStreamUrl(uriStr)
+                runOnUiThread {
+                    if (resolved != null) {
+                        playUri(resolved)
+                    } else {
+                        vrMenu.setStatus("YouTube blocked direct link — download MP4 & open from Folders")
+                        vrMenu.isVisible = true
+                    }
+                }
+            }.start()
+        } else {
+            runOnUiThread { playUri(uriStr) }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
     private fun playUri(uriStr: String) {
         val surf = videoSurface ?: return
         try {
-            mediaPlayer?.release()
-            val mp = MediaPlayer().apply {
-                setSurface(surf)
-                isLooping = true
-                if (uriStr.startsWith("http://") || uriStr.startsWith("https://")) {
-                    setDataSource(uriStr)
-                } else {
-                    setDataSource(this@PlayerVrActivity, Uri.parse(uriStr))
-                }
-                setOnPreparedListener { player ->
-                    renderer.setVideoAspect(player.videoWidth, player.videoHeight)
-                    player.start()
-                    vrMenu.isVisible = false
-                    vrMenu.dirty = true
-                }
-                setOnErrorListener { _, what, extra ->
-                    vrMenu.setStatus("Video error ($what/$extra)")
-                    vrMenu.isVisible = true
-                    true
-                }
-                prepareAsync()
+            val player = exoPlayer ?: ExoPlayer.Builder(this).build().also { ep ->
+                ep.repeatMode = Player.REPEAT_MODE_ONE
+                ep.addListener(object : Player.Listener {
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        renderer.setVideoAspect(videoSize.width, videoSize.height)
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_READY) {
+                            vrMenu.isVisible = false
+                            vrMenu.dirty = true
+                        }
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        vrMenu.setStatus("Playback error: ${error.errorCodeName}")
+                        vrMenu.isVisible = true
+                    }
+                })
+                exoPlayer = ep
             }
-            mediaPlayer = mp
+
+            player.setVideoSurface(surf)
+            player.setMediaItem(MediaItem.fromUri(Uri.parse(uriStr)))
+            player.prepare()
+            player.playWhenReady = true
         } catch (e: Exception) {
             vrMenu.setStatus("Error: ${e.message}")
+            vrMenu.isVisible = true
         }
     }
 
     private fun togglePlayPause() {
-        val mp = mediaPlayer ?: return
-        if (mp.isPlaying) mp.pause() else mp.start()
+        val ep = exoPlayer ?: return
+        if (ep.isPlaying) ep.pause() else ep.play()
     }
 
     private fun seekDelta(deltaMs: Int) {
-        val mp = mediaPlayer ?: return
-        val next = (mp.currentPosition + deltaMs).coerceIn(0, mp.duration.coerceAtLeast(0))
-        mp.seekTo(next)
+        val ep = exoPlayer ?: return
+        val dur = ep.duration.coerceAtLeast(0L)
+        val next = (ep.currentPosition + deltaMs).coerceIn(0L, dur)
+        ep.seekTo(next)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -210,13 +240,13 @@ class PlayerVrActivity : AppCompatActivity() {
         super.onPause()
         headTracker.stop()
         binding.glSurfaceView.onPause()
-        mediaPlayer?.pause()
+        exoPlayer?.pause()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        mediaPlayer?.release()
-        mediaPlayer = null
+        exoPlayer?.release()
+        exoPlayer = null
     }
 
     private fun hideSystemUi() {
