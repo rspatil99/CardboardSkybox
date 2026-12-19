@@ -11,8 +11,8 @@ android {
         applicationId = "com.cardboard.skybox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "3.1.0"
+        versionCode = 13
+        versionName = "3.1.1"
     }
 
     buildTypes {

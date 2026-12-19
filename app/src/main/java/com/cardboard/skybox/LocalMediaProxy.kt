@@ -67,6 +67,10 @@ class LocalMediaProxy {
     }
 
     private fun handleClient(sock: Socket) {
+        try { handleClientInner(sock) } catch (_: Throwable) { /* client closed (seek/stop): ignore */ }
+    }
+
+    private fun handleClientInner(sock: Socket) {
         sock.use { s ->
             val cfg = currentConfig ?: return
             val path = currentPath
