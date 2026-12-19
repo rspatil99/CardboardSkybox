@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black"
+    android:keepScreenOn="true">
+
+    <!-- Normal 2D Landscape Video Player -->
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/playerView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:resize_mode="fit"
+        app:show_buffering="when_playing"
+        app:use_controller="true" />
+
+    <!-- Cardboard VR Stereo GLSurfaceView (hidden until Enter VR is tapped) -->
+    <android.opengl.GLSurfaceView
+        android:id="@+id/glSurfaceView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- VR Center Divider (only in VR mode) -->
+    <View
+        android:id="@+id/vrDivider"
+        android:layout_width="2dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="center_horizontal"
+        android:background="#40FFFFFF"
+        android:visibility="gone" />
+
+    <!-- Top Floating Controls Bar (2D Mode) -->
+    <LinearLayout
+        android:id="@+id/topBar2d"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="#99090D16"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="8dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnPickFile"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginEnd="6dp"
+            android:text="File"
+            android:textColor="#F8FAFC"
+            android:textSize="12sp"
+            app:cornerRadius="10dp"
+            app:strokeColor="#475569" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnUrlPopup"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginEnd="6dp"
+            android:text="URL"
+            android:textColor="#F8FAFC"
+            android:textSize="12sp"
+            app:cornerRadius="10dp"
+            app:strokeColor="#475569" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnNetPopup"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginEnd="6dp"
+            android:text="SFTP / LAN"
+            android:textColor="#F8FAFC"
+            android:textSize="12sp"
+            app:cornerRadius="10dp"
+            app:strokeColor="#475569" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnModeCycle"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:text="Mode: 2D"
+            android:textColor="#C084FC"
+            android:textSize="12sp"
+            app:cornerRadius="10dp"
+            app:strokeColor="#8B5CF6" />
+
+        <TextView
+            android:id="@+id/tvStatus2d"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="10dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:text="Pick a video, URL, or SFTP — plays in 2D first!"
+            android:textColor="#94A3B8"
+            android:textSize="12sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnEnterVr"
+            android:layout_width="wrap_content"
+            android:layout_height="42dp"
+            android:backgroundTint="#38BDF8"
+            android:text="Enter VR"
+            android:textColor="#090D16"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            app:cornerRadius="12dp" />
+
+    </LinearLayout>
+
+    <!-- Floating Bottom-Right Popup "Enter VR" Pill (always visible even if topBar is toggled) -->
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/fabEnterVr"
+        android:layout_width="wrap_content"
+        android:layout_height="46dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="20dp"
+        android:layout_marginBottom="68dp"
+        android:backgroundTint="#8B5CF6"
+        android:elevation="8dp"
+        android:text="🕶 Enter VR"
+        android:textColor="#FFFFFF"
+        android:textSize="14sp"
+        android:textStyle="bold"
+        app:cornerRadius="22dp" />
+
+</FrameLayout>
