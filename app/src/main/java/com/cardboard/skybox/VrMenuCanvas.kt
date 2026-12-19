@@ -14,7 +14,11 @@ class VrMenuCanvas(
     private val onSeekDelta: (Int) -> Unit,
     private val onRecenter: () -> Unit,
     private val onToggleMenu: () -> Unit,
-    private val onRefreshFolders: () -> List<VideoFolder>
+    private val onRefreshFolders: () -> List<VideoFolder>,
+    private val onOpticsChanged: (eyeShift: Float, zoom: Float, k1: Float) -> Unit,
+    initialEyeShift: Float = 0f,
+    initialZoom: Float = 1.18f,
+    initialK1: Float = 0.12f
 ) {
     companion object {
         const val WIDTH = 1280
@@ -22,7 +26,7 @@ class VrMenuCanvas(
         private const val DWELL_MS = 1100L
     }
 
-    enum class Tab { FOLDERS, URL }
+    enum class Tab { FOLDERS, URL, OPTICS }
 
     data class UiButton(
         val id: String,
@@ -49,6 +53,10 @@ class VrMenuCanvas(
     private var currentMode = VrMode.CINEMA_2D
     private var urlText = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
     private var statusLine = "Look at any button (1.1s) or tap screen / Vol+ to click"
+
+    private var eyeShift = initialEyeShift
+    private var zoom = initialZoom
+    private var k1 = initialK1
 
     private val buttons = ArrayList<UiButton>()
     private var gazeX = WIDTH / 2f
@@ -166,19 +174,79 @@ class VrMenuCanvas(
             dirty = true
         })
 
-        if (currentTab == Tab.FOLDERS) {
-            buildFoldersTab()
-        } else {
-            buildUrlTab()
+        when (currentTab) {
+            Tab.FOLDERS -> buildFoldersTab()
+            Tab.URL -> buildUrlTab()
+            Tab.OPTICS -> buildOpticsTab()
         }
 
         // Bottom Playback Bar
-        buttons.add(UiButton("pb_recenter", RectF(28f, 642f, 220f, 696f), "Recenter") { onRecenter() })
-        buttons.add(UiButton("pb_back15", RectF(240f, 642f, 400f, 696f), "-15s") { onSeekDelta(-15000) })
-        buttons.add(UiButton("pb_play", RectF(420f, 642f, 650f, 696f), "Play / Pause", accent = true) { onTogglePlayPause() })
-        buttons.add(UiButton("pb_fwd15", RectF(670f, 642f, 830f, 696f), "+15s") { onSeekDelta(15000) })
-        buttons.add(UiButton("pb_refresh", RectF(1060f, 642f, 1252f, 696f), "Refresh") {
+        buttons.add(UiButton("pb_recenter", RectF(28f, 642f, 200f, 696f), "Recenter") { onRecenter() })
+        buttons.add(UiButton("pb_back15", RectF(214f, 642f, 344f, 696f), "-15s") { onSeekDelta(-15000) })
+        buttons.add(UiButton("pb_play", RectF(358f, 642f, 568f, 696f), "Play / Pause", accent = true) { onTogglePlayPause() })
+        buttons.add(UiButton("pb_fwd15", RectF(582f, 642f, 712f, 696f), "+15s") { onSeekDelta(15000) })
+        buttons.add(UiButton("tab_optics", RectF(726f, 642f, 940f, 696f), "Irusu Optics", active = currentTab == Tab.OPTICS) {
+            currentTab = if (currentTab == Tab.OPTICS) Tab.FOLDERS else Tab.OPTICS
+            dirty = true
+        })
+        buttons.add(UiButton("pb_refresh", RectF(1070f, 642f, 1252f, 696f), "Refresh") {
             folders = onRefreshFolders()
+            dirty = true
+        })
+    }
+
+    private fun buildOpticsTab() {
+        val eyeText = String.format("Eye Gap / IPD Shift: %.2f", eyeShift)
+        buttons.add(UiButton("opt_eye_lbl", RectF(40f, 130f, 740f, 210f), eyeText, "Adjust if you see a gap or double image between left & right") {})
+        buttons.add(UiButton("opt_eye_m", RectF(770f, 130f, 990f, 210f), "- Closer", accent = true) {
+            eyeShift = (eyeShift - 0.02f).coerceIn(-0.20f, 0.20f)
+            onOpticsChanged(eyeShift, zoom, k1)
+            dirty = true
+        })
+        buttons.add(UiButton("opt_eye_p", RectF(1010f, 130f, 1230f, 210f), "+ Wider", accent = true) {
+            eyeShift = (eyeShift + 0.02f).coerceIn(-0.20f, 0.20f)
+            onOpticsChanged(eyeShift, zoom, k1)
+            dirty = true
+        })
+
+        val zoomText = String.format("Screen Fill / Zoom: %.2fx", zoom)
+        buttons.add(UiButton("opt_zoom_lbl", RectF(40f, 250f, 740f, 330f), zoomText, "Increase to remove black edges between left & right") {})
+        buttons.add(UiButton("opt_zoom_m", RectF(770f, 250f, 990f, 330f), "- Out") {
+            zoom = (zoom - 0.05f).coerceIn(0.80f, 1.60f)
+            onOpticsChanged(eyeShift, zoom, k1)
+            dirty = true
+        })
+        buttons.add(UiButton("opt_zoom_p", RectF(1010f, 250f, 1230f, 330f), "+ In") {
+            zoom = (zoom + 0.05f).coerceIn(0.80f, 1.60f)
+            onOpticsChanged(eyeShift, zoom, k1)
+            dirty = true
+        })
+
+        val k1Text = String.format("Lens Warp (k1): %.2f", k1)
+        buttons.add(UiButton("opt_k1_lbl", RectF(40f, 370f, 740f, 450f), k1Text, "0.00 = Flat (sharpest for big Irusu lenses), 0.12 = Default") {})
+        buttons.add(UiButton("opt_k1_m", RectF(770f, 370f, 990f, 450f), "- Less") {
+            k1 = (k1 - 0.04f).coerceIn(0.0f, 0.32f)
+            onOpticsChanged(eyeShift, zoom, k1)
+            dirty = true
+        })
+        buttons.add(UiButton("opt_k1_p", RectF(1010f, 370f, 1230f, 450f), "+ More") {
+            k1 = (k1 + 0.04f).coerceIn(0.0f, 0.32f)
+            onOpticsChanged(eyeShift, zoom, k1)
+            dirty = true
+        })
+
+        buttons.add(UiButton("opt_reset", RectF(40f, 495f, 420f, 570f), "Reset Irusu Preset", accent = true) {
+            eyeShift = 0.0f
+            zoom = 1.18f
+            k1 = 0.12f
+            onOpticsChanged(eyeShift, zoom, k1)
+            dirty = true
+        })
+        buttons.add(UiButton("opt_flat", RectF(450f, 495f, 840f, 570f), "Flat / Zero-Gap Preset") {
+            eyeShift = 0.0f
+            zoom = 1.00f
+            k1 = 0.00f
+            onOpticsChanged(eyeShift, zoom, k1)
             dirty = true
         })
     }

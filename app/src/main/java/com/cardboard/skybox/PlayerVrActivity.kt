@@ -46,6 +46,11 @@ class PlayerVrActivity : AppCompatActivity() {
         setContentView(binding.root)
         hideSystemUi()
 
+        val prefs = getSharedPreferences("skybox_optics", Context.MODE_PRIVATE)
+        val initEye = prefs.getFloat("eye_shift", 0f)
+        val initZoom = prefs.getFloat("optics_zoom", 1.18f)
+        val initK1 = prefs.getFloat("optics_k1", 0.12f)
+
         headTracker = HeadTracker(this)
 
         vrMenu = VrMenuCanvas(
@@ -63,7 +68,18 @@ class PlayerVrActivity : AppCompatActivity() {
                 vrMenu.isVisible = !vrMenu.isVisible
                 vrMenu.dirty = true
             },
-            onRefreshFolders = { VideoLibrary.scanFolders(this) }
+            onRefreshFolders = { VideoLibrary.scanFolders(this) },
+            onOpticsChanged = { eyeShift, zoom, k1 ->
+                renderer.setOptics(eyeShift, zoom, k1)
+                prefs.edit()
+                    .putFloat("eye_shift", eyeShift)
+                    .putFloat("optics_zoom", zoom)
+                    .putFloat("optics_k1", k1)
+                    .apply()
+            },
+            initialEyeShift = initEye,
+            initialZoom = initZoom,
+            initialK1 = initK1
         )
 
         requestVideoPermissionIfNeeded()
@@ -81,6 +97,7 @@ class PlayerVrActivity : AppCompatActivity() {
                 }
             }
         }
+        renderer.setOptics(initEye, initZoom, initK1)
 
         binding.glSurfaceView.setEGLContextClientVersion(3)
         binding.glSurfaceView.setRenderer(renderer)

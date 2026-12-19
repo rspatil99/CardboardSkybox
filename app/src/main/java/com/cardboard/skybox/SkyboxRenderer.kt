@@ -36,6 +36,19 @@ class SkyboxRenderer(
     @Volatile
     private var meshDirty = false
 
+    @Volatile
+    private var eyeShift = 0f
+    @Volatile
+    private var opticsZoom = 1.18f
+    @Volatile
+    private var opticsK1 = 0.12f
+
+    fun setOptics(shift: Float, zoom: Float, k1: Float) {
+        eyeShift = shift
+        opticsZoom = zoom
+        opticsK1 = k1
+    }
+
     private var surfaceTexture: SurfaceTexture? = null
     private var videoTexId = 0
     @Volatile
@@ -151,10 +164,10 @@ class SkyboxRenderer(
         val halfW = screenW / 2
         if (distortionEnabled) {
             renderEyeToFbo(isRightEye = false)
-            drawDistortedEye(0, 0, halfW, screenH)
+            drawDistortedEye(0, 0, halfW, screenH, isRightEye = false)
 
             renderEyeToFbo(isRightEye = true)
-            drawDistortedEye(halfW, 0, halfW, screenH)
+            drawDistortedEye(halfW, 0, halfW, screenH, isRightEye = true)
         } else {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
@@ -268,7 +281,7 @@ class SkyboxRenderer(
         }
     }
 
-    private fun drawDistortedEye(vx: Int, vy: Int, vw: Int, vh: Int) {
+    private fun drawDistortedEye(vx: Int, vy: Int, vw: Int, vh: Int, isRightEye: Boolean) {
         GLES30.glViewport(vx, vy, vw, vh)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glUseProgram(distortProgram)
@@ -276,6 +289,9 @@ class SkyboxRenderer(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboTexId)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(distortProgram, "uTex"), 0)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(distortProgram, "uEyeShift"), if (isRightEye) -eyeShift else eyeShift)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(distortProgram, "uZoom"), opticsZoom)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(distortProgram, "uK1"), opticsK1)
 
         quadVerts.position(0)
         GLES30.glEnableVertexAttribArray(0)
@@ -555,10 +571,16 @@ class SkyboxRenderer(
             in vec2 vUv;
             out vec4 fragColor;
             uniform sampler2D uTex;
+            uniform float uEyeShift;
+            uniform float uZoom;
+            uniform float uK1;
             void main() {
                 vec2 p = vUv * 2.0 - 1.0;
-                float r2 = dot(p, p);
-                vec2 d = p * (1.0 + 0.24 * r2 + 0.06 * r2 * r2);
+                p.x += uEyeShift;
+                vec2 ps = p / max(uZoom, 0.5);
+                float r2 = dot(ps, ps);
+                float k2 = uK1 * 0.25;
+                vec2 d = ps * (1.0 + uK1 * r2 + k2 * r2 * r2);
                 vec2 uv = d * 0.5 + 0.5;
                 if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
                     fragColor = vec4(0.0, 0.0, 0.0, 1.0);
