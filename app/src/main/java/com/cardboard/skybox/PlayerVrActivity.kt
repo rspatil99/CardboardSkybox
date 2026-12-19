@@ -9,6 +9,8 @@ import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -37,6 +39,9 @@ class PlayerVrActivity : AppCompatActivity() {
     private lateinit var gestureDetector: GestureDetector
     private var exoPlayer: ExoPlayer? = null
     private var videoSurface: Surface? = null
+    private val mediaProxy = LocalMediaProxy()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var autoAdjustInProgress = false
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -57,11 +62,23 @@ class PlayerVrActivity : AppCompatActivity() {
         val initZoom = prefs.getFloat("optics_zoom", 1.18f)
         val initK1 = prefs.getFloat("optics_k1", 0.12f)
 
+        val initProto = runCatching {
+            NetProtocol.valueOf(prefs.getString("net_proto", NetProtocol.SFTP.name) ?: NetProtocol.SFTP.name)
+        }.getOrDefault(NetProtocol.SFTP)
+        val initNetCfg = NetConfig(
+            protocol = initProto,
+            host = prefs.getString("net_host", "192.168.1.10") ?: "192.168.1.10",
+            port = prefs.getInt("net_port", initProto.defaultPort),
+            user = prefs.getString("net_user", "ubuntu") ?: "ubuntu",
+            pass = prefs.getString("net_pass", "") ?: "",
+            path = prefs.getString("net_path", "/home/ubuntu/Free-360-VR-Videos") ?: "/home/ubuntu/Free-360-VR-Videos"
+        )
+
         headTracker = HeadTracker(this)
 
         vrMenu = VrMenuCanvas(
             onPlayVideo = { uri -> playUriOrYouTube(uri) },
-            onPasteAndPlay = {
+            onGetClipboard = {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
             },
@@ -69,6 +86,7 @@ class PlayerVrActivity : AppCompatActivity() {
             onTogglePlayPause = { runOnUiThread { togglePlayPause() } },
             onSeekDelta = { delta -> runOnUiThread { seekDelta(delta) } },
             onRecenter = { headTracker.recenter() },
+            onAutoAdjust3s = { startAutoAdjustCountdown() },
             onToggleMenu = {
                 vrMenu.isVisible = !vrMenu.isVisible
                 vrMenu.dirty = true
@@ -82,9 +100,34 @@ class PlayerVrActivity : AppCompatActivity() {
                     .putFloat("optics_k1", k1)
                     .apply()
             },
+            onBrowseNetwork = { cfg, callback ->
+                prefs.edit()
+                    .putString("net_proto", cfg.protocol.name)
+                    .putString("net_host", cfg.host)
+                    .putInt("net_port", cfg.port)
+                    .putString("net_user", cfg.user)
+                    .putString("net_pass", cfg.pass)
+                    .putString("net_path", cfg.path)
+                    .apply()
+                Thread {
+                    val res = runCatching { NetworkClient.listDirectory(cfg) }
+                    runOnUiThread { callback(res) }
+                }.start()
+            },
+            onPlayNetworkFile = { cfg, entry ->
+                if (cfg.protocol == NetProtocol.HTTP) {
+                    runOnUiThread { playUri(entry.fullPath) }
+                } else {
+                    Thread {
+                        val proxyUrl = mediaProxy.setTarget(cfg, entry.fullPath, entry.size)
+                        runOnUiThread { playUri(proxyUrl) }
+                    }.start()
+                }
+            },
             initialEyeShift = initEye,
             initialZoom = initZoom,
-            initialK1 = initK1
+            initialK1 = initK1,
+            initialNetConfig = initNetCfg
         )
 
         requestVideoPermissionIfNeeded()
@@ -128,6 +171,24 @@ class PlayerVrActivity : AppCompatActivity() {
                 return true
             }
         })
+    }
+
+    private fun startAutoAdjustCountdown() {
+        if (autoAdjustInProgress) return
+        autoAdjustInProgress = true
+        fun step(sec: Int) {
+            if (sec > 0) {
+                vrMenu.setAutoAdjustLabel("Wait ${sec}s...")
+                vrMenu.setStatus("Put phone in headset — centering front in ${sec}s")
+                mainHandler.postDelayed({ step(sec - 1) }, 1000L)
+            } else {
+                headTracker.recenter()
+                vrMenu.setAutoAdjustLabel("Auto 3s")
+                vrMenu.setStatus("Front recentered!")
+                autoAdjustInProgress = false
+            }
+        }
+        step(3)
     }
 
     private fun requestVideoPermissionIfNeeded() {
@@ -245,6 +306,7 @@ class PlayerVrActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        mediaProxy.stop()
         exoPlayer?.release()
         exoPlayer = null
     }

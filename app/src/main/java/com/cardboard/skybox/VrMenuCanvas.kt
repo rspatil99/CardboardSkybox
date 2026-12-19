@@ -8,17 +8,21 @@ import android.graphics.RectF
 
 class VrMenuCanvas(
     private val onPlayVideo: (String) -> Unit,
-    private val onPasteAndPlay: () -> String,
+    private val onGetClipboard: () -> String,
     private val onModeSelected: (VrMode) -> Unit,
     private val onTogglePlayPause: () -> Unit,
     private val onSeekDelta: (Int) -> Unit,
     private val onRecenter: () -> Unit,
+    private val onAutoAdjust3s: () -> Unit,
     private val onToggleMenu: () -> Unit,
     private val onRefreshFolders: () -> List<VideoFolder>,
     private val onOpticsChanged: (eyeShift: Float, zoom: Float, k1: Float) -> Unit,
+    private val onBrowseNetwork: (NetConfig, (Result<List<NetEntry>>) -> Unit) -> Unit,
+    private val onPlayNetworkFile: (NetConfig, NetEntry) -> Unit,
     initialEyeShift: Float = 0f,
     initialZoom: Float = 1.18f,
-    initialK1: Float = 0.12f
+    initialK1: Float = 0.12f,
+    initialNetConfig: NetConfig = NetConfig(NetProtocol.SFTP, "192.168.1.10", 22, "ubuntu", "", "/home/ubuntu/Free-360-VR-Videos")
 ) {
     companion object {
         const val WIDTH = 1280
@@ -26,7 +30,8 @@ class VrMenuCanvas(
         private const val DWELL_MS = 1100L
     }
 
-    enum class Tab { FOLDERS, URL, OPTICS }
+    enum class Tab { FOLDERS, NETWORK, URL, OPTICS }
+    enum class NetField { HOST, PORT, USER, PASS, PATH }
 
     data class UiButton(
         val id: String,
@@ -53,10 +58,22 @@ class VrMenuCanvas(
     private var currentMode = VrMode.CINEMA_2D
     private var urlText = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
     private var statusLine = "Look at any button (1.1s) or tap screen / Vol+ to click"
+    private var autoAdjustLabel = "Auto 3s"
 
     private var eyeShift = initialEyeShift
     private var zoom = initialZoom
     private var k1 = initialK1
+
+    // Network browser state
+    private var netProto = initialNetConfig.protocol
+    private var netHost = initialNetConfig.host
+    private var netPort = initialNetConfig.port.toString()
+    private var netUser = initialNetConfig.user
+    private var netPass = initialNetConfig.pass
+    private var netPath = initialNetConfig.path
+    private var editingNetField: NetField? = null
+    private var netEntries: List<NetEntry>? = null
+    private var netScroll = 0
 
     private val buttons = ArrayList<UiButton>()
     private var gazeX = WIDTH / 2f
@@ -65,7 +82,7 @@ class VrMenuCanvas(
     private var hoveredId: String? = null
     private var hoverStartMs = 0L
 
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(230, 12, 18, 32) }
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(232, 12, 18, 32) }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(200, 56, 189, 248)
         style = Paint.Style.STROKE
@@ -74,11 +91,11 @@ class VrMenuCanvas(
     private val btnPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 24f
+        textSize = 23f
     }
     private val subTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(148, 163, 184)
-        textSize = 18f
+        textSize = 17f
     }
     private val reticlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(56, 189, 248)
@@ -96,6 +113,20 @@ class VrMenuCanvas(
         dirty = true
     }
 
+    fun setAutoAdjustLabel(lbl: String) {
+        autoAdjustLabel = lbl
+        dirty = true
+    }
+
+    private fun currentNetConfig(): NetConfig = NetConfig(
+        protocol = netProto,
+        host = netHost.trim(),
+        port = netPort.toIntOrNull() ?: netProto.defaultPort,
+        user = netUser.trim(),
+        pass = netPass,
+        path = netPath.trim().ifEmpty { "/" }
+    )
+
     fun updateGaze(u: Float, v: Float, onPanel: Boolean) {
         gazeOnPanel = onPanel
         if (onPanel) {
@@ -111,7 +142,7 @@ class VrMenuCanvas(
             } else {
                 val elapsed = System.currentTimeMillis() - hoverStartMs
                 if (elapsed >= DWELL_MS) {
-                    hoverStartMs = System.currentTimeMillis() + 500L // prevent double trigger
+                    hoverStartMs = System.currentTimeMillis() + 500L
                     hit.onClick()
                 }
             }
@@ -141,13 +172,17 @@ class VrMenuCanvas(
         buttons.clear()
 
         // Top Bar Tabs & Mode
-        buttons.add(UiButton("tab_folders", RectF(24f, 22f, 174f, 76f), "Folders", active = currentTab == Tab.FOLDERS) {
+        buttons.add(UiButton("tab_folders", RectF(20f, 20f, 146f, 74f), "Folders", active = currentTab == Tab.FOLDERS) {
             currentTab = Tab.FOLDERS
             scrollOffset = 0
             folders = onRefreshFolders()
             dirty = true
         })
-        buttons.add(UiButton("tab_url", RectF(184f, 22f, 354f, 76f), "Paste / URL", active = currentTab == Tab.URL) {
+        buttons.add(UiButton("tab_net", RectF(154f, 20f, 284f, 74f), "Network", active = currentTab == Tab.NETWORK) {
+            currentTab = Tab.NETWORK
+            dirty = true
+        })
+        buttons.add(UiButton("tab_url", RectF(292f, 20f, 398f, 74f), "URL", active = currentTab == Tab.URL) {
             currentTab = Tab.URL
             dirty = true
         })
@@ -160,40 +195,175 @@ class VrMenuCanvas(
             VrMode.VR_360_MONO to "360°",
             VrMode.VR_360_EAC to "EAC"
         )
-        var mx = 370f
+        var mx = 410f
         for ((mode, label) in modes) {
-            buttons.add(UiButton("mode_${mode.name}", RectF(mx, 22f, mx + 106f, 76f), label, active = currentMode == mode) {
+            buttons.add(UiButton("mode_${mode.name}", RectF(mx, 20f, mx + 104f, 74f), label, active = currentMode == mode) {
                 currentMode = mode
                 onModeSelected(mode)
                 dirty = true
             })
-            mx += 114f
+            mx += 110f
         }
 
-        buttons.add(UiButton("hide_menu", RectF(1070f, 22f, 1254f, 76f), "Hide Menu", accent = true) {
+        buttons.add(UiButton("hide_menu", RectF(1078f, 20f, 1256f, 74f), "Hide Menu", accent = true) {
             onToggleMenu()
             dirty = true
         })
 
         when (currentTab) {
             Tab.FOLDERS -> buildFoldersTab()
+            Tab.NETWORK -> buildNetworkTab()
             Tab.URL -> buildUrlTab()
             Tab.OPTICS -> buildOpticsTab()
         }
 
         // Bottom Playback Bar
-        buttons.add(UiButton("pb_recenter", RectF(28f, 642f, 200f, 696f), "Recenter") { onRecenter() })
-        buttons.add(UiButton("pb_back15", RectF(214f, 642f, 344f, 696f), "-15s") { onSeekDelta(-15000) })
-        buttons.add(UiButton("pb_play", RectF(358f, 642f, 568f, 696f), "Play / Pause", accent = true) { onTogglePlayPause() })
-        buttons.add(UiButton("pb_fwd15", RectF(582f, 642f, 712f, 696f), "+15s") { onSeekDelta(15000) })
-        buttons.add(UiButton("tab_optics", RectF(726f, 642f, 940f, 696f), "Irusu Optics", active = currentTab == Tab.OPTICS) {
+        buttons.add(UiButton("pb_recenter", RectF(20f, 644f, 166f, 698f), "Recenter") { onRecenter() })
+        buttons.add(UiButton("pb_auto3s", RectF(176f, 644f, 326f, 698f), autoAdjustLabel, accent = true) { onAutoAdjust3s() })
+        buttons.add(UiButton("pb_back15", RectF(336f, 644f, 434f, 698f), "-15s") { onSeekDelta(-15000) })
+        buttons.add(UiButton("pb_play", RectF(444f, 644f, 624f, 698f), "Play / Pause", accent = true) { onTogglePlayPause() })
+        buttons.add(UiButton("pb_fwd15", RectF(634f, 644f, 732f, 698f), "+15s") { onSeekDelta(15000) })
+        buttons.add(UiButton("tab_optics", RectF(742f, 644f, 926f, 698f), "Irusu Optics", active = currentTab == Tab.OPTICS) {
             currentTab = if (currentTab == Tab.OPTICS) Tab.FOLDERS else Tab.OPTICS
             dirty = true
         })
-        buttons.add(UiButton("pb_refresh", RectF(1070f, 642f, 1252f, 696f), "Refresh") {
+        buttons.add(UiButton("pb_refresh", RectF(1100f, 644f, 1256f, 698f), "Refresh") {
             folders = onRefreshFolders()
             dirty = true
         })
+    }
+
+    private fun buildNetworkTab() {
+        val entries = netEntries
+        if (entries != null) {
+            // Remote directory browser view
+            buttons.add(UiButton("net_cfg_back", RectF(36f, 96f, 240f, 150f), "⚙ Server Setup", accent = true) {
+                netEntries = null
+                dirty = true
+            })
+            buttons.add(UiButton("net_dir_up", RectF(256f, 96f, 410f, 150f), "↑ Up Dir") {
+                val parent = netPath.trimEnd('/').substringBeforeLast('/', "")
+                netPath = if (parent.isEmpty()) "/" else parent
+                connectAndList()
+            })
+            buttons.add(UiButton("net_path_lbl", RectF(426f, 96f, 1244f, 150f), "${netProto.label}: $netHost$netPath") {})
+
+            val visible = entries.drop(netScroll).take(5)
+            var y = 168f
+            for ((idx, item) in visible.withIndex()) {
+                val prefix = if (item.isDir) "📁" else "▶"
+                val sub = if (item.isDir) "Folder" else "${(item.size / (1024 * 1024)).coerceAtLeast(1)} MB"
+                buttons.add(UiButton("net_item_$idx", RectF(36f, y, 1140f, y + 76f), "$prefix ${item.name}", sub) {
+                    if (item.isDir) {
+                        netPath = item.fullPath
+                        netScroll = 0
+                        connectAndList()
+                    } else {
+                        statusLine = "Streaming ${item.name}..."
+                        onPlayNetworkFile(currentNetConfig(), item)
+                    }
+                })
+                y += 86f
+            }
+            buttons.add(UiButton("net_scr_up", RectF(1156f, 168f, 1248f, 370f), "▲") {
+                if (netScroll > 0) netScroll--
+                dirty = true
+            })
+            buttons.add(UiButton("net_scr_dn", RectF(1156f, 390f, 1248f, 594f), "▼") {
+                if (netScroll + 5 < entries.size) netScroll++
+                dirty = true
+            })
+            return
+        }
+
+        // Server Configuration View
+        var px = 36f
+        for (p in NetProtocol.entries) {
+            buttons.add(UiButton("proto_${p.name}", RectF(px, 96f, px + 185f, 148f), p.label, active = netProto == p) {
+                netProto = p
+                netPort = p.defaultPort.toString()
+                if (p == NetProtocol.SMB && netPath.startsWith("/home/")) netPath = "/Videos"
+                if (p == NetProtocol.HTTP && netPath.startsWith("/home/")) netPath = "/"
+                dirty = true
+            })
+            px += 196f
+        }
+        buttons.add(UiButton("net_connect", RectF(840f, 96f, 1244f, 148f), "Connect & Browse →", accent = true) {
+            editingNetField = null
+            connectAndList()
+        })
+
+        val fields = listOf(
+            Triple(NetField.HOST, "Host / IP", netHost),
+            Triple(NetField.PORT, "Port", netPort),
+            Triple(NetField.USER, "Username", netUser),
+            Triple(NetField.PASS, "Password", if (netPass.isEmpty()) "" else "••••••"),
+            Triple(NetField.PATH, "Folder Path", netPath)
+        )
+        var fy = 164f
+        for ((field, title, value) in fields) {
+            val isEditing = editingNetField == field
+            buttons.add(UiButton("nf_${field.name}", RectF(36f, fy, 920f, fy + 58f), "$title: $value", active = isEditing) {
+                editingNetField = if (isEditing) null else field
+                dirty = true
+            })
+            buttons.add(UiButton("np_${field.name}", RectF(934f, fy, 1104f, fy + 58f), "Paste", accent = true) {
+                val clip = onGetClipboard()
+                if (clip.isNotEmpty()) {
+                    setFieldValue(field, clip)
+                    statusLine = "Pasted into $title"
+                }
+                dirty = true
+            })
+            buttons.add(UiButton("nc_${field.name}", RectF(1114f, fy, 1244f, fy + 58f), "Clear") {
+                setFieldValue(field, "")
+                dirty = true
+            })
+            fy += 66f
+        }
+
+        if (editingNetField != null) {
+            buildCompactKeyboard(startY = 494f) { ch ->
+                val f = editingNetField ?: return@buildCompactKeyboard
+                val cur = getFieldValue(f)
+                setFieldValue(f, if (ch == "⌫") cur.dropLast(1) else cur + ch)
+            }
+        }
+    }
+
+    private fun connectAndList() {
+        val cfg = currentNetConfig()
+        statusLine = "Connecting to ${cfg.protocol.label} ${cfg.host}:${cfg.port}..."
+        dirty = true
+        onBrowseNetwork(cfg) { result ->
+            result.onSuccess { list ->
+                netEntries = list
+                netScroll = 0
+                statusLine = "Found ${list.size} item(s)"
+                dirty = true
+            }.onFailure { err ->
+                statusLine = "${cfg.protocol.label} error: ${err.message}"
+                dirty = true
+            }
+        }
+    }
+
+    private fun getFieldValue(f: NetField): String = when (f) {
+        NetField.HOST -> netHost
+        NetField.PORT -> netPort
+        NetField.USER -> netUser
+        NetField.PASS -> netPass
+        NetField.PATH -> netPath
+    }
+
+    private fun setFieldValue(f: NetField, v: String) {
+        when (f) {
+            NetField.HOST -> netHost = v
+            NetField.PORT -> netPort = v
+            NetField.USER -> netUser = v
+            NetField.PASS -> netPass = v
+            NetField.PATH -> netPath = v
+        }
     }
 
     private fun buildOpticsTab() {
@@ -256,18 +426,13 @@ class VrMenuCanvas(
         val folder = selectedFolder
         if (folder == null) {
             if (folders.isEmpty()) {
-                statusLine = "No local videos found yet (grant Video permission or use Paste / URL)"
+                statusLine = "No local videos found yet (grant Video permission or use Network / URL)"
             }
             val visible = folders.drop(scrollOffset).take(6)
             var y = 112f
             for ((idx, f) in visible.withIndex()) {
                 buttons.add(
-                    UiButton(
-                        "fld_$idx",
-                        RectF(40f, y, 1140f, y + 72f),
-                        "📁 ${f.name}",
-                        "${f.videos.size} video(s)"
-                    ) {
+                    UiButton("fld_$idx", RectF(40f, y, 1140f, y + 72f), "📁 ${f.name}", "${f.videos.size} video(s)") {
                         selectedFolder = f
                         scrollOffset = 0
                         dirty = true
@@ -295,12 +460,7 @@ class VrMenuCanvas(
                 val mins = (v.durationMs / 60000L)
                 val secs = ((v.durationMs / 1000L) % 60L)
                 buttons.add(
-                    UiButton(
-                        "vid_$idx",
-                        RectF(40f, y, 1140f, y + 74f),
-                        "▶ ${v.title}",
-                        String.format("%02d:%02d", mins, secs)
-                    ) {
+                    UiButton("vid_$idx", RectF(40f, y, 1140f, y + 74f), "▶ ${v.title}", String.format("%02d:%02d", mins, secs)) {
                         onPlayVideo(v.uri.toString())
                         statusLine = "Playing: ${v.title}"
                         dirty = true
@@ -321,7 +481,7 @@ class VrMenuCanvas(
 
     private fun buildUrlTab() {
         buttons.add(UiButton("url_paste", RectF(40f, 180f, 410f, 244f), "Paste Clipboard & Play", accent = true) {
-            val clip = onPasteAndPlay()
+            val clip = onGetClipboard()
             if (clip.isNotEmpty()) {
                 urlText = clip
                 onPlayVideo(urlText)
@@ -348,25 +508,47 @@ class VrMenuCanvas(
             dirty = true
         })
 
-        // Compact VR Keyboard for editing URL inside VR
+        buildFullKeyboard(startY = 268f) { ch ->
+            urlText = if (ch == "⌫") urlText.dropLast(1) else urlText + ch
+        }
+    }
+
+    private fun buildCompactKeyboard(startY: Float, onKey: (String) -> Unit) {
+        val rows = listOf(
+            listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0", ".", "/", ":", "@"),
+            listOf("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "⌫"),
+            listOf("n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "-")
+        )
+        var ky = startY
+        for (row in rows) {
+            var kx = 36f
+            val kw = 80f
+            for (key in row) {
+                buttons.add(UiButton("ck_${ky}_$key", RectF(kx, ky, kx + kw, ky + 42f), key) {
+                    onKey(key)
+                    dirty = true
+                })
+                kx += kw + 6f
+            }
+            ky += 46f
+        }
+    }
+
+    private fun buildFullKeyboard(startY: Float, onKey: (String) -> Unit) {
         val rows = listOf(
             listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0", ".", "/"),
             listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "-", "_"),
             listOf("a", "s", "d", "f", "g", "h", "j", "k", "l", ":", "?", "="),
             listOf("z", "x", "c", "v", "b", "n", "m", "&", "%", "⌫")
         )
-        var ky = 268f
+        var ky = startY
         for (row in rows) {
             var kx = 40f
             val kw = if (row.size == 10) 110f else 94f
             for (key in row) {
                 val width = if (key == "⌫") 170f else kw
                 buttons.add(UiButton("k_${ky}_$key", RectF(kx, ky, kx + width, ky + 66f), key) {
-                    if (key == "⌫") {
-                        if (urlText.isNotEmpty()) urlText = urlText.dropLast(1)
-                    } else {
-                        urlText += key
-                    }
+                    onKey(key)
                     dirty = true
                 })
                 kx += width + 6f
@@ -401,19 +583,17 @@ class VrMenuCanvas(
             canvas.drawRoundRect(b.rect, 14f, 14f, btnPaint)
             textPaint.color = Color.WHITE
             val textY = b.rect.centerY() + (if (b.subLabel.isEmpty()) 8f else -2f)
-            val maxChars = ((b.rect.width() - 32f) / 13f).toInt().coerceAtLeast(6)
+            val maxChars = ((b.rect.width() - 24f) / 13f).toInt().coerceAtLeast(3)
             val lbl = if (b.label.length > maxChars) b.label.take(maxChars - 1) + "…" else b.label
-            canvas.drawText(lbl, b.rect.left + 16f, textY, textPaint)
+            canvas.drawText(lbl, b.rect.left + 12f, textY, textPaint)
             if (b.subLabel.isNotEmpty()) {
-                canvas.drawText(b.subLabel, b.rect.left + 16f, b.rect.bottom - 14f, subTextPaint)
+                canvas.drawText(b.subLabel, b.rect.left + 12f, b.rect.bottom - 14f, subTextPaint)
             }
         }
 
-        // Status line
         subTextPaint.color = Color.rgb(148, 163, 184)
-        canvas.drawText(statusLine, 850f, 676f, subTextPaint)
+        canvas.drawText(statusLine, 936f, 676f, subTextPaint)
 
-        // Gaze cursor + dwell progress ring
         if (gazeOnPanel) {
             reticlePaint.color = Color.rgb(56, 189, 248)
             canvas.drawCircle(gazeX, gazeY, 10f, reticlePaint)

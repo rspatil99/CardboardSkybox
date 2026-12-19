@@ -11,8 +11,8 @@ android {
         applicationId = "com.cardboard.skybox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.1.0"
+        versionCode = 6
+        versionName = "2.2.0"
     }
 
     buildTypes {
@@ -37,6 +37,12 @@ android {
     buildFeatures {
         viewBinding = true
     }
+
+    packaging {
+        resources {
+            excludes += listOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*")
+        }
+    }
 }
 
 dependencies {
@@ -47,4 +53,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
+    implementation("com.github.mwiede:jsch:0.2.20")
+    implementation("commons-net:commons-net:3.11.1")
+    implementation("com.hierynomus:smbj:0.13.0")
 }
