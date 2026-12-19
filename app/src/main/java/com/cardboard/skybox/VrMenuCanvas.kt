@@ -67,6 +67,14 @@ class VrMenuCanvas(
         dirty = true
     }
 
+    fun openNetworkTab(autoConnect: Boolean) {
+        currentTab = Tab.NETWORK
+        dirty = true
+        if (autoConnect) {
+            connectAndList()
+        }
+    }
+
     private var eyeShift = initialEyeShift
     private var zoom = initialZoom
     private var k1 = initialK1

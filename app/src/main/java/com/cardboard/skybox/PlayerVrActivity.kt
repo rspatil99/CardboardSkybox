@@ -150,18 +150,30 @@ class PlayerVrActivity : AppCompatActivity() {
 
         requestVideoPermissionIfNeeded()
 
+        if (intent?.getStringExtra("open_tab") == "NETWORK") {
+            vrMenu.openNetworkTab(intent.getBooleanExtra("auto_connect_net", false))
+        }
+
         renderer = SkyboxRenderer(
             headTracker = headTracker,
             vrMenu = vrMenu,
             distortionEnabled = true,
-            onCameraSurfaceReady = { cst -> camSurfaceTexture = cst }
+            onCameraSurfaceReady = { cst ->
+                camSurfaceTexture = cst
+                if (intent?.getBooleanExtra("start_passthrough", false) == true) {
+                    runOnUiThread { enablePassthrough(true) }
+                }
+            }
         ) { surface ->
             videoSurface = surface
+            val extraUri = intent?.getStringExtra("video_uri")
             if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
                 runOnUiThread {
                     vrMenu.isVisible = false
                     playUri(intent.data.toString())
                 }
+            } else if (!extraUri.isNullOrEmpty()) {
+                playUriOrYouTube(extraUri)
             }
         }
         renderer.setOptics(initEye, initZoom, initK1)
