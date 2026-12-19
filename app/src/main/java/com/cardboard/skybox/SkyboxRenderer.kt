@@ -4,6 +4,7 @@ import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
+import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.view.Surface
 import java.nio.ByteBuffer
@@ -13,39 +14,51 @@ import java.nio.ShortBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
+import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.tan
 
 class SkyboxRenderer(
     private val headTracker: HeadTracker,
-    private val vrMode: VrMode,
-    private val theaterRoom: Boolean,
-    private val distortionEnabled: Boolean,
-    private val screenScale: Float,
+    private val vrMenu: VrMenuCanvas,
+    private val distortionEnabled: Boolean = true,
     private val onSurfaceReady: (Surface) -> Unit
 ) : GLSurfaceView.Renderer {
 
     private var screenW = 1920
     private var screenH = 1080
     @Volatile
+    private var vrMode = VrMode.CINEMA_2D
+    @Volatile
     private var videoAspect = 16f / 9f
+    @Volatile
+    private var meshDirty = false
 
     private var surfaceTexture: SurfaceTexture? = null
     private var videoTexId = 0
     @Volatile
     private var frameAvailable = false
 
-    // Programs
     private var videoProgram = 0
     private var roomProgram = 0
+    private var menuProgram = 0
     private var distortProgram = 0
 
-    // FBO for Cardboard Barrel Distortion pass
     private var fboId = 0
     private var fboTexId = 0
     private val fboSize = 1024
 
-    // Geometry buffers
+    private var menuTexId = 0
+    private var menuVerts: FloatBuffer? = null
+    private var menuIndices: ShortBuffer? = null
+    private var menuIndexCount = 0
+    private val menuRadius = 3.2f
+    private val menuArc = 0.96f
+    private val menuHeight = 1.72f
+    private val menuCenterY = -0.05f
+
     private var videoVerts: FloatBuffer? = null
     private var videoIndices: ShortBuffer? = null
     private var videoIndexCount = 0
@@ -65,11 +78,18 @@ class SkyboxRenderer(
     private val mvpMatrix = FloatArray(16)
     private val texMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
 
+    fun setVrMode(mode: VrMode) {
+        vrMode = mode
+        meshDirty = true
+    }
+
     fun setVideoAspect(width: Int, height: Int) {
         if (width > 0 && height > 0) {
-            videoAspect = width.toFloat() / height.toFloat()
-            if (vrMode == VrMode.CINEMA_3D_SBS) videoAspect *= 0.5f
-            if (vrMode == VrMode.CINEMA_3D_TB) videoAspect *= 2.0f
+            var asp = width.toFloat() / height.toFloat()
+            if (vrMode == VrMode.CINEMA_3D_SBS) asp *= 0.5f
+            if (vrMode == VrMode.CINEMA_3D_TB) asp *= 2.0f
+            videoAspect = asp.coerceIn(0.5f, 3.5f)
+            meshDirty = true
         }
     }
 
@@ -80,10 +100,9 @@ class SkyboxRenderer(
         setupVideoTexture()
         setupShaders()
         setupFbo()
+        setupMenuTextureAndMesh()
         buildVideoMesh()
-        if (theaterRoom && vrMode != VrMode.VR_180_SBS && vrMode != VrMode.VR_360_MONO) {
-            buildTheaterRoom()
-        }
+        buildTheaterRoom()
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -92,6 +111,11 @@ class SkyboxRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        if (meshDirty) {
+            meshDirty = false
+            buildVideoMesh()
+        }
+
         surfaceTexture?.let { st ->
             if (frameAvailable) {
                 frameAvailable = false
@@ -100,13 +124,35 @@ class SkyboxRenderer(
             }
         }
 
+        // Update gaze cursor on VR Menu
+        if (vrMenu.isVisible) {
+            val rot = FloatArray(16)
+            synchronized(headTracker.viewRotationMatrix) {
+                System.arraycopy(headTracker.viewRotationMatrix, 0, rot, 0, 16)
+            }
+            val fwdX = -rot[2]
+            val fwdY = -rot[6]
+            val fwdZ = -rot[10]
+            val yaw = atan2(fwdX.toDouble(), (-fwdZ).toDouble()).toFloat()
+            val pitch = asin(fwdY.coerceIn(-0.99f, 0.99f).toDouble()).toFloat()
+
+            val u = (yaw / menuArc) + 0.5f
+            val yAtPanel = menuRadius * tan(pitch)
+            val v = (yAtPanel - (menuCenterY - menuHeight * 0.5f)) / menuHeight
+            val onPanel = u in 0f..1f && v in 0f..1f && fwdZ < 0f
+            vrMenu.updateGaze(u, v, onPanel)
+
+            if (vrMenu.renderIfNeeded()) {
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, menuTexId)
+                GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, vrMenu.bitmap, 0)
+            }
+        }
+
         val halfW = screenW / 2
         if (distortionEnabled) {
-            // Render Left Eye to FBO -> Blit with Barrel Distortion
             renderEyeToFbo(isRightEye = false)
             drawDistortedEye(0, 0, halfW, screenH)
 
-            // Render Right Eye to FBO -> Blit with Barrel Distortion
             renderEyeToFbo(isRightEye = true)
             drawDistortedEye(halfW, 0, halfW, screenH)
         } else {
@@ -140,8 +186,8 @@ class SkyboxRenderer(
         Matrix.multiplyMM(viewMatrix, 0, eyeMatrix, 0, rot, 0)
         Matrix.multiplyMM(mvpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
-        // Draw 3D theater room if enabled in cinema modes
-        if (theaterRoom && vrMode != VrMode.VR_180_SBS && vrMode != VrMode.VR_360_MONO) {
+        // 1. Theater Room
+        if (vrMode != VrMode.VR_180_SBS && vrMode != VrMode.VR_360_MONO) {
             GLES30.glUseProgram(roomProgram)
             GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(roomProgram, "uMvp"), 1, false, mvpMatrix, 0)
             val rb = roomVerts ?: return
@@ -154,7 +200,7 @@ class SkyboxRenderer(
             GLES30.glDrawArrays(GLES30.GL_LINES, 0, roomVertexCount)
         }
 
-        // Draw video screen / sphere
+        // 2. Video Screen / Sphere
         GLES30.glUseProgram(videoProgram)
         GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(videoProgram, "uMvp"), 1, false, mvpMatrix, 0)
         GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(videoProgram, "uTexMatrix"), 1, false, texMatrix, 0)
@@ -192,6 +238,34 @@ class SkyboxRenderer(
 
         ib.position(0)
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, videoIndexCount, GLES30.GL_UNSIGNED_SHORT, ib)
+
+        // 3. Floating In-VR Gaze Menu
+        if (vrMenu.isVisible) {
+            GLES30.glEnable(GLES30.GL_BLEND)
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+
+            GLES30.glUseProgram(menuProgram)
+            GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(menuProgram, "uMvp"), 1, false, mvpMatrix, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, menuTexId)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(menuProgram, "uTex"), 0)
+
+            val mb = menuVerts ?: return
+            val mib = menuIndices ?: return
+            mb.position(0)
+            GLES30.glEnableVertexAttribArray(0)
+            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 20, mb)
+            mb.position(3)
+            GLES30.glEnableVertexAttribArray(1)
+            GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 20, mb)
+
+            mib.position(0)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, menuIndexCount, GLES30.GL_UNSIGNED_SHORT, mib)
+
+            GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+            GLES30.glDisable(GLES30.GL_BLEND)
+        }
     }
 
     private fun drawDistortedEye(vx: Int, vy: Int, vw: Int, vh: Int) {
@@ -212,6 +286,50 @@ class SkyboxRenderer(
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+    }
+
+    private fun setupMenuTextureAndMesh() {
+        val tex = IntArray(1)
+        GLES30.glGenTextures(1, tex, 0)
+        menuTexId = tex[0]
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, menuTexId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        vrMenu.renderIfNeeded()
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, vrMenu.bitmap, 0)
+
+        val cols = 24
+        val verts = ArrayList<Float>()
+        val idx = ArrayList<Short>()
+        for (row in 0..1) {
+            val v = row.toFloat() // 0 at top, 1 at bottom for Bitmap
+            val y = (0.5f - row.toFloat()) * menuHeight + menuCenterY
+            for (col in 0..cols) {
+                val u = col.toFloat() / cols
+                val angle = (u - 0.5f) * menuArc
+                val x = menuRadius * sin(angle)
+                val z = -menuRadius * cos(angle)
+                verts.addAll(listOf(x, y, z, u, v))
+            }
+        }
+        for (col in 0 until cols) {
+            val a = col.toShort()
+            val b = (col + 1).toShort()
+            val c = (cols + 1 + col).toShort()
+            val d = (c + 1).toShort()
+            idx.addAll(listOf(a, c, b, b, c, d))
+        }
+        menuIndexCount = idx.size
+        menuVerts = ByteBuffer.allocateDirect(verts.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            for (f in verts) put(f)
+            position(0)
+        }
+        menuIndices = ByteBuffer.allocateDirect(idx.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer().apply {
+            for (s in idx) put(s)
+            position(0)
+        }
     }
 
     private fun buildVideoMesh() {
@@ -248,10 +366,9 @@ class SkyboxRenderer(
                 }
             }
         } else {
-            // Curved IMAX Cinema Screen
             val cols = 32
             val radius = 7.5f
-            val arcAngle = 1.05f * screenScale
+            val arcAngle = 1.05f
             val screenHeight = (radius * arcAngle) / videoAspect
 
             for (row in 0..1) {
@@ -290,16 +407,13 @@ class SkyboxRenderer(
         fun line(x1: Float, y1: Float, z1: Float, x2: Float, y2: Float, z2: Float, r: Float, g: Float, b: Float) {
             v.addAll(listOf(x1, y1, z1, r, g, b, x2, y2, z2, r, g, b))
         }
-        // Dark cinema floor grid
         for (i in -10..10) {
             val f = i.toFloat()
             line(f, -2.0f, -10f, f, -2.0f, 6f, 0.08f, 0.12f, 0.25f)
             line(-10f, -2.0f, f, 10f, -2.0f, f, 0.08f, 0.12f, 0.25f)
         }
-        // Glowing purple/cyan theater aisle strips
         line(-1.6f, -1.98f, -7.2f, -1.6f, -1.98f, 3f, 0.55f, 0.36f, 0.96f)
         line(1.6f, -1.98f, -7.2f, 1.6f, -1.98f, 3f, 0.22f, 0.74f, 0.97f)
-        // Side theater ribs
         for (z in -6..2 step 2) {
             val fz = z.toFloat()
             line(-7f, -2f, fz, -7f, 4.5f, fz, 0.12f, 0.16f, 0.32f)
@@ -399,6 +513,28 @@ class SkyboxRenderer(
             in vec3 vCol;
             out vec4 fragColor;
             void main() { fragColor = vec4(vCol, 1.0); }
+            """.trimIndent()
+        )
+
+        menuProgram = linkProgram(
+            """
+            #version 300 es
+            layout(location = 0) in vec3 aPos;
+            layout(location = 1) in vec2 aUv;
+            uniform mat4 uMvp;
+            out vec2 vUv;
+            void main() {
+                gl_Position = uMvp * vec4(aPos, 1.0);
+                vUv = aUv;
+            }
+            """.trimIndent(),
+            """
+            #version 300 es
+            precision mediump float;
+            in vec2 vUv;
+            out vec4 fragColor;
+            uniform sampler2D uTex;
+            void main() { fragColor = texture(uTex, vUv); }
             """.trimIndent()
         )
 

@@ -1,5 +1,10 @@
 package com.cardboard.skybox
 
+import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.opengl.GLSurfaceView
@@ -8,19 +13,32 @@ import android.os.Bundle
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import com.cardboard.skybox.databinding.ActivityPlayerVrBinding
 
 class PlayerVrActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityPlayerVrBinding
     private lateinit var headTracker: HeadTracker
+    private lateinit var vrMenu: VrMenuCanvas
     private lateinit var renderer: SkyboxRenderer
     private lateinit var gestureDetector: GestureDetector
     private var mediaPlayer: MediaPlayer? = null
+    private var videoSurface: Surface? = null
+
+    private val permLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            vrMenu.setFolders(VideoLibrary.scanFolders(this))
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -28,49 +46,87 @@ class PlayerVrActivity : AppCompatActivity() {
         setContentView(binding.root)
         hideSystemUi()
 
-        val videoUriStr = intent.getStringExtra("video_uri") ?: ""
-        val vrMode = runCatching {
-            VrMode.valueOf(intent.getStringExtra("vr_mode") ?: VrMode.CINEMA_2D.name)
-        }.getOrDefault(VrMode.CINEMA_2D)
-        val theaterRoom = intent.getBooleanExtra("theater_room", true)
-        val distortion = intent.getBooleanExtra("distortion", true)
-        val screenScale = intent.getFloatExtra("screen_scale", 1.0f)
-
         headTracker = HeadTracker(this)
+
+        vrMenu = VrMenuCanvas(
+            onPlayVideo = { uri -> runOnUiThread { playUri(uri) } },
+            onPasteAndPlay = {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val item = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                item
+            },
+            onModeSelected = { mode -> renderer.setVrMode(mode) },
+            onTogglePlayPause = { runOnUiThread { togglePlayPause() } },
+            onSeekDelta = { delta -> runOnUiThread { seekDelta(delta) } },
+            onRecenter = { headTracker.recenter() },
+            onToggleMenu = {
+                vrMenu.isVisible = !vrMenu.isVisible
+                vrMenu.dirty = true
+            },
+            onRefreshFolders = { VideoLibrary.scanFolders(this) }
+        )
+
+        requestVideoPermissionIfNeeded()
+
         renderer = SkyboxRenderer(
             headTracker = headTracker,
-            vrMode = vrMode,
-            theaterRoom = theaterRoom,
-            distortionEnabled = distortion,
-            screenScale = screenScale
+            vrMenu = vrMenu,
+            distortionEnabled = true
         ) { surface ->
-            runOnUiThread {
-                startPlayback(videoUriStr, surface)
+            videoSurface = surface
+            if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+                runOnUiThread {
+                    vrMenu.isVisible = false
+                    playUri(intent.data.toString())
+                }
             }
         }
 
         binding.glSurfaceView.setEGLContextClientVersion(3)
         binding.glSurfaceView.setRenderer(renderer)
         binding.glSurfaceView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        binding.tvVrHud.visibility = View.GONE
 
         gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 headTracker.recenter()
-                showHud("View Recentered")
                 return true
             }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                togglePlayPause()
+                if (vrMenu.isVisible) {
+                    if (!vrMenu.clickHovered()) {
+                        vrMenu.isVisible = false
+                        vrMenu.dirty = true
+                    }
+                } else {
+                    vrMenu.isVisible = true
+                    vrMenu.dirty = true
+                }
                 return true
             }
         })
     }
 
-    private fun startPlayback(uriStr: String, surface: android.view.Surface) {
+    private fun requestVideoPermissionIfNeeded() {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED) {
+            vrMenu.setFolders(VideoLibrary.scanFolders(this))
+        } else {
+            permLauncher.launch(perm)
+        }
+    }
+
+    private fun playUri(uriStr: String) {
+        val surf = videoSurface ?: return
         try {
+            mediaPlayer?.release()
             val mp = MediaPlayer().apply {
-                setSurface(surface)
+                setSurface(surf)
                 isLooping = true
                 if (uriStr.startsWith("http://") || uriStr.startsWith("https://")) {
                     setDataSource(uriStr)
@@ -80,47 +136,31 @@ class PlayerVrActivity : AppCompatActivity() {
                 setOnPreparedListener { player ->
                     renderer.setVideoAspect(player.videoWidth, player.videoHeight)
                     player.start()
-                    showHud("Playing • Tap/Vol+ Play/Pause • Double-tap Recenter")
+                    vrMenu.isVisible = false
+                    vrMenu.dirty = true
                 }
                 setOnErrorListener { _, what, extra ->
-                    showHud("Playback error ($what/$extra)")
+                    vrMenu.setStatus("Video error ($what/$extra)")
+                    vrMenu.isVisible = true
                     true
                 }
                 prepareAsync()
             }
             mediaPlayer = mp
         } catch (e: Exception) {
-            showHud("Failed to open video: ${e.message}")
+            vrMenu.setStatus("Error: ${e.message}")
         }
     }
 
     private fun togglePlayPause() {
         val mp = mediaPlayer ?: return
-        if (mp.isPlaying) {
-            mp.pause()
-            showHud("Paused")
-        } else {
-            mp.start()
-            showHud("Playing")
-        }
+        if (mp.isPlaying) mp.pause() else mp.start()
     }
 
-    private fun seekForward() {
+    private fun seekDelta(deltaMs: Int) {
         val mp = mediaPlayer ?: return
-        val next = (mp.currentPosition + 15000).coerceAtMost(mp.duration)
+        val next = (mp.currentPosition + deltaMs).coerceIn(0, mp.duration.coerceAtLeast(0))
         mp.seekTo(next)
-        showHud("Seek +15s")
-    }
-
-    private fun showHud(msg: String) {
-        binding.tvVrHud.text = msg
-        binding.tvVrHud.visibility = View.VISIBLE
-        binding.tvVrHud.removeCallbacks(hideHudRunnable)
-        binding.tvVrHud.postDelayed(hideHudRunnable, 3000)
-    }
-
-    private val hideHudRunnable = Runnable {
-        binding.tvVrHud.visibility = View.GONE
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -130,11 +170,12 @@ class PlayerVrActivity : AppCompatActivity() {
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         return when (keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> {
-                togglePlayPause()
+                if (vrMenu.isVisible) vrMenu.clickHovered() else togglePlayPause()
                 true
             }
             KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                seekForward()
+                vrMenu.isVisible = !vrMenu.isVisible
+                vrMenu.dirty = true
                 true
             }
             else -> super.onKeyDown(keyCode, event)
