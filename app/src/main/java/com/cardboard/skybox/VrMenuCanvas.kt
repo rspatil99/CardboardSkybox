@@ -142,13 +142,16 @@ class VrMenuCanvas(
         path = netPath.trim().ifEmpty { "/" }
     )
 
+    @Volatile
+    private var buttonsSnapshot: List<UiButton> = emptyList()
+
     fun updateGaze(u: Float, v: Float, onPanel: Boolean) {
         gazeOnPanel = onPanel
         if (onPanel) {
             gazeX = (u * WIDTH).coerceIn(0f, WIDTH.toFloat())
             gazeY = ((1f - v) * HEIGHT).coerceIn(0f, HEIGHT.toFloat())
 
-            val hit = buttons.firstOrNull { it.rect.contains(gazeX, gazeY) }
+            val hit = buttonsSnapshot.firstOrNull { it.rect.contains(gazeX, gazeY) }
             if (hit == null) {
                 hoveredId = null
             } else if (hit.id != hoveredId) {
@@ -169,7 +172,7 @@ class VrMenuCanvas(
 
     fun clickHovered(): Boolean {
         if (!isVisible || !gazeOnPanel) return false
-        val hit = buttons.firstOrNull { it.rect.contains(gazeX, gazeY) } ?: return false
+        val hit = buttonsSnapshot.firstOrNull { it.rect.contains(gazeX, gazeY) } ?: return false
         hit.onClick()
         dirty = true
         return true
@@ -179,6 +182,7 @@ class VrMenuCanvas(
         if (!dirty && !gazeOnPanel) return false
         dirty = false
         rebuildLayout()
+        buttonsSnapshot = buttons.toList()
         draw()
         return true
     }
@@ -591,7 +595,7 @@ class VrMenuCanvas(
             canvas.drawText(shown, 60f, 141f, textPaint)
         }
 
-        for (b in buttons) {
+        for (b in buttonsSnapshot) {
             val isHover = b.id == hoveredId
             btnPaint.color = when {
                 isHover -> Color.rgb(99, 102, 241)

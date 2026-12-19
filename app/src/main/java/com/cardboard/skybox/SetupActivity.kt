@@ -115,7 +115,13 @@ class SetupActivity : AppCompatActivity() {
         val intent = Intent(this, PlayerVrActivity::class.java).apply {
             if (openTab != null) putExtra("open_tab", openTab)
             if (autoConnectNet) putExtra("auto_connect_net", true)
-            if (videoUri != null) putExtra("video_uri", videoUri)
+            if (videoUri != null) {
+                putExtra("video_uri", videoUri)
+                if (videoUri.startsWith("content://")) {
+                    data = Uri.parse(videoUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
             putExtra("start_passthrough", binding.swPassthrough.isChecked)
         }
         startActivity(intent)

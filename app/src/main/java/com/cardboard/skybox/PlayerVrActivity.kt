@@ -154,31 +154,39 @@ class PlayerVrActivity : AppCompatActivity() {
             vrMenu.openNetworkTab(intent.getBooleanExtra("auto_connect_net", false))
         }
 
+        var pendingInitialUri: String? = when {
+            intent?.action == Intent.ACTION_VIEW && intent.data != null -> intent.data.toString()
+            !intent?.getStringExtra("video_uri").isNullOrEmpty() -> intent.getStringExtra("video_uri")
+            else -> null
+        }
+
         renderer = SkyboxRenderer(
             headTracker = headTracker,
             vrMenu = vrMenu,
             distortionEnabled = true,
             onCameraSurfaceReady = { cst ->
                 camSurfaceTexture = cst
-                if (intent?.getBooleanExtra("start_passthrough", false) == true) {
+                if (intent?.getBooleanExtra("start_passthrough", false) == true || renderer.passthroughEnabled) {
                     runOnUiThread { enablePassthrough(true) }
                 }
             }
         ) { surface ->
             videoSurface = surface
-            val extraUri = intent?.getStringExtra("video_uri")
-            if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
-                runOnUiThread {
+            runOnUiThread {
+                exoPlayer?.setVideoSurface(surface)
+                val initial = pendingInitialUri
+                if (initial != null) {
+                    pendingInitialUri = null
                     vrMenu.isVisible = false
-                    playUri(intent.data.toString())
+                    vrMenu.dirty = true
+                    playUriOrYouTube(initial)
                 }
-            } else if (!extraUri.isNullOrEmpty()) {
-                playUriOrYouTube(extraUri)
             }
         }
         renderer.setOptics(initEye, initZoom, initK1)
 
         binding.glSurfaceView.setEGLContextClientVersion(3)
+        binding.glSurfaceView.preserveEGLContextOnPause = true
         binding.glSurfaceView.setRenderer(renderer)
         binding.glSurfaceView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         binding.tvVrHud.visibility = View.GONE
@@ -334,7 +342,13 @@ class PlayerVrActivity : AppCompatActivity() {
             return
         }
         val cst = camSurfaceTexture ?: return
-        cameraPassthrough.start(cst)
+        cameraPassthrough.start(cst) { err ->
+            runOnUiThread {
+                renderer.passthroughEnabled = false
+                vrMenu.setPassthroughActive(false)
+                vrMenu.setStatus(err)
+            }
+        }
         renderer.passthroughEnabled = true
         vrMenu.setPassthroughActive(true)
         vrMenu.setStatus("Low-power wide camera passthrough on")

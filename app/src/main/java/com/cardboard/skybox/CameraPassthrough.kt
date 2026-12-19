@@ -8,15 +8,17 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
-import android.util.Range
 import android.util.Size
 import android.view.Surface
+import java.util.concurrent.Executor
 
 /**
- * Ultra-lightweight Camera2 passthrough using the widest rear lens at low resolution (~640x480)
- * and capped FPS (15-24fps) directly onto a SurfaceTexture for minimal power and RAM usage.
+ * Low-power Camera2 passthrough using the rear camera at ~640x480 directly onto a SurfaceTexture.
  */
 class CameraPassthrough(context: Context) {
 
@@ -28,14 +30,17 @@ class CameraPassthrough(context: Context) {
     private var previewSurface: Surface? = null
 
     @SuppressLint("MissingPermission")
-    fun start(surfaceTexture: SurfaceTexture) {
+    fun start(surfaceTexture: SurfaceTexture, onError: (String) -> Unit = {}) {
         stop()
         val thread = HandlerThread("CamPassthrough").apply { start() }
         bgThread = thread
         val handler = Handler(thread.looper)
         bgHandler = handler
 
-        val (camId, chosenSize, fpsRange) = pickWidestLowResCamera() ?: return
+        val (camId, chosenSize) = pickRearLowResCamera() ?: run {
+            onError("No rear camera found")
+            return
+        }
         surfaceTexture.setDefaultBufferSize(chosenSize.width, chosenSize.height)
         val surf = Surface(surfaceTexture)
         previewSurface = surf
@@ -44,26 +49,7 @@ class CameraPassthrough(context: Context) {
             cameraManager.openCamera(camId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     cameraDevice = camera
-                    try {
-                        @Suppress("DEPRECATION")
-                        camera.createCaptureSession(listOf(surf), object : CameraCaptureSession.StateCallback() {
-                            override fun onConfigured(session: CameraCaptureSession) {
-                                captureSession = session
-                                try {
-                                    val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                                        addTarget(surf)
-                                        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                                        if (fpsRange != null) {
-                                            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
-                                        }
-                                    }
-                                    session.setRepeatingRequest(req.build(), null, handler)
-                                } catch (_: Exception) {}
-                            }
-
-                            override fun onConfigureFailed(session: CameraCaptureSession) {}
-                        }, handler)
-                    } catch (_: Exception) {}
+                    createSession(camera, surf, handler, onError)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
@@ -74,10 +60,56 @@ class CameraPassthrough(context: Context) {
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
                     cameraDevice = null
+                    onError("Camera error $error")
                 }
             }, handler)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            onError("Camera open failed: ${e.message}")
             stop()
+        }
+    }
+
+    private fun createSession(
+        camera: CameraDevice,
+        surf: Surface,
+        handler: Handler,
+        onError: (String) -> Unit
+    ) {
+        val stateCb = object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(session: CameraCaptureSession) {
+                captureSession = session
+                try {
+                    val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                        addTarget(surf)
+                        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                    }
+                    session.setRepeatingRequest(req.build(), null, handler)
+                } catch (e: Exception) {
+                    onError("Camera preview failed: ${e.message}")
+                }
+            }
+
+            override fun onConfigureFailed(session: CameraCaptureSession) {
+                onError("Camera session config failed")
+            }
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val exec = Executor { cmd -> handler.post(cmd) }
+                val cfg = SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR,
+                    listOf(OutputConfiguration(surf)),
+                    exec,
+                    stateCb
+                )
+                camera.createCaptureSession(cfg)
+            } else {
+                @Suppress("DEPRECATION")
+                camera.createCaptureSession(listOf(surf), stateCb, handler)
+            }
+        } catch (e: Exception) {
+            onError("Camera session error: ${e.message}")
         }
     }
 
@@ -93,39 +125,21 @@ class CameraPassthrough(context: Context) {
         bgHandler = null
     }
 
-    private data class CamPick(val id: String, val size: Size, val fps: Range<Int>?)
-
-    private fun pickWidestLowResCamera(): CamPick? {
-        var bestId: String? = null
-        var minFocal = Float.MAX_VALUE
-        var bestSize = Size(640, 480)
-        var bestFps: Range<Int>? = null
-
+    private fun pickRearLowResCamera(): Pair<String, Size>? {
         for (id in cameraManager.cameraIdList) {
             val chars = cameraManager.getCameraCharacteristics(id)
             val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: continue
             if (facing != CameraCharacteristics.LENS_FACING_BACK) continue
 
-            val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-            val focal = focals?.minOrNull() ?: 4.0f
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: continue
             val sizes = map.getOutputSizes(SurfaceTexture::class.java) ?: continue
-
-            // Pick a low-res wide size (~480x360 to 640x480) to save RAM and battery
             val lowSize = sizes
                 .filter { it.width in 320..720 && it.height >= 240 }
                 .minByOrNull { kotlin.math.abs(it.width - 640) }
                 ?: sizes.minByOrNull { it.width * it.height }
                 ?: continue
-
-            if (focal < minFocal) {
-                minFocal = focal
-                bestId = id
-                bestSize = lowSize
-                val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                bestFps = ranges?.firstOrNull { it.upper <= 24 } ?: ranges?.minByOrNull { it.upper }
-            }
+            return id to lowSize
         }
-        return bestId?.let { CamPick(it, bestSize, bestFps) }
+        return null
     }
 }
