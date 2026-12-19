@@ -1,0 +1,217 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#090D16"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="22dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/app_name"
+            android:textColor="#F8FAFC"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/subtitle"
+            android:textColor="#94A3B8"
+            android:textSize="14sp" />
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            app:cardBackgroundColor="#131B2E"
+            app:cardCornerRadius="16dp"
+            app:strokeColor="#26334D"
+            app:strokeWidth="1dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="1. Choose Video Source"
+                    android:textColor="#E2E8F0"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnPickVideo"
+                    android:layout_width="match_parent"
+                    android:layout_height="50dp"
+                    android:layout_marginTop="12dp"
+                    android:backgroundTint="#8B5CF6"
+                    android:text="Pick Video From Phone"
+                    android:textColor="#FFFFFF"
+                    app:cornerRadius="12dp" />
+
+                <TextView
+                    android:id="@+id/tvSelectedFile"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:ellipsize="middle"
+                    android:singleLine="true"
+                    android:text="No local file selected"
+                    android:textColor="#38BDF8"
+                    android:textSize="13sp" />
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:hint="Or paste Stream URL (MP4 / HLS)">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/etVideoUrl"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="textUri"
+                        android:textColor="#F8FAFC" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            app:cardBackgroundColor="#131B2E"
+            app:cardCornerRadius="16dp"
+            app:strokeColor="#26334D"
+            app:strokeWidth="1dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="2. Screen &amp; VR Format"
+                    android:textColor="#E2E8F0"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <RadioGroup
+                    android:id="@+id/rgMode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp">
+
+                    <RadioButton
+                        android:id="@+id/rbCinema2d"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:text="IMAX Curved Cinema (2D Video)"
+                        android:textColor="#CBD5E1" />
+
+                    <RadioButton
+                        android:id="@+id/rbCinemaSbs"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="3D Movie — Side-by-Side (SBS)"
+                        android:textColor="#CBD5E1" />
+
+                    <RadioButton
+                        android:id="@+id/rbCinemaTb"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="3D Movie — Top-Bottom (TB)"
+                        android:textColor="#CBD5E1" />
+
+                    <RadioButton
+                        android:id="@+id/rbVr180"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="VR 180° (Side-by-Side)"
+                        android:textColor="#CBD5E1" />
+
+                    <RadioButton
+                        android:id="@+id/rbVr360"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="VR 360° (Equirectangular)"
+                        android:textColor="#CBD5E1" />
+                </RadioGroup>
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/swTheaterRoom"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:checked="true"
+                    android:text="3D Virtual Theater Environment"
+                    android:textColor="#CBD5E1" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/swDistortion"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Cardboard Lens Distortion"
+                    android:textColor="#CBD5E1" />
+
+                <TextView
+                    android:id="@+id/tvScreenSize"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Cinema Screen Size: 100%"
+                    android:textColor="#94A3B8"
+                    android:textSize="13sp" />
+
+                <SeekBar
+                    android:id="@+id/sbScreenSize"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="60"
+                    android:progress="30" />
+
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnPlayVr"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="20dp"
+            android:backgroundTint="#38BDF8"
+            android:text="Play in VR Cinema"
+            android:textColor="#090D16"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            app:cornerRadius="14dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:text="VR Controls: Tap / Volume Up = Play/Pause • Volume Down = Seek +15s • Double-Tap = Recenter"
+            android:textColor="#64748B"
+            android:textSize="12sp" />
+
+    </LinearLayout>
+</ScrollView>
