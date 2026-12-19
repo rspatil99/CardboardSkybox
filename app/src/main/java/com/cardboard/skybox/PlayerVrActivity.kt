@@ -85,7 +85,8 @@ class PlayerVrActivity : AppCompatActivity() {
             port = prefs.getInt("net_port", initProto.defaultPort),
             user = prefs.getString("net_user", "ubuntu") ?: "ubuntu",
             pass = prefs.getString("net_pass", "") ?: "",
-            path = prefs.getString("net_path", "/home/ubuntu/Free-360-VR-Videos") ?: "/home/ubuntu/Free-360-VR-Videos"
+            path = prefs.getString("net_path", "/home/ubuntu/Free-360-VR-Videos") ?: "/home/ubuntu/Free-360-VR-Videos",
+            sshKey = prefs.getString("net_ssh_key", "") ?: ""
         )
 
         headTracker = HeadTracker(this)

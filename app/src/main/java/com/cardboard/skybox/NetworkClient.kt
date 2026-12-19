@@ -26,7 +26,8 @@ data class NetConfig(
     val port: Int,
     val user: String,
     val pass: String,
-    val path: String
+    val path: String,
+    val sshKey: String = ""
 )
 
 data class NetEntry(
@@ -56,8 +57,14 @@ object NetworkClient {
 
     private fun listSftp(cfg: NetConfig): List<NetEntry> {
         val jsch = JSch()
+        if (cfg.sshKey.isNotBlank()) {
+            val passphrase = if (cfg.pass.isNotEmpty()) cfg.pass.toByteArray() else null
+            jsch.addIdentity("sftp_key", cfg.sshKey.toByteArray(), null, passphrase)
+        }
         val session = jsch.getSession(cfg.user.ifEmpty { "ubuntu" }, cfg.host, cfg.port)
-        session.setPassword(cfg.pass)
+        if (cfg.sshKey.isBlank() && cfg.pass.isNotEmpty()) {
+            session.setPassword(cfg.pass)
+        }
         session.setConfig("StrictHostKeyChecking", "no")
         session.connect(8000)
         val channel = session.openChannel("sftp") as ChannelSftp

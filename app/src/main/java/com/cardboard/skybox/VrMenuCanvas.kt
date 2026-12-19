@@ -86,6 +86,7 @@ class VrMenuCanvas(
     private var netUser = initialNetConfig.user
     private var netPass = initialNetConfig.pass
     private var netPath = initialNetConfig.path
+    private var netSshKey = initialNetConfig.sshKey
     private var editingNetField: NetField? = null
     private var netEntries: List<NetEntry>? = null
     private var netScroll = 0
@@ -139,7 +140,8 @@ class VrMenuCanvas(
         port = netPort.toIntOrNull() ?: netProto.defaultPort,
         user = netUser.trim(),
         pass = netPass,
-        path = netPath.trim().ifEmpty { "/" }
+        path = netPath.trim().ifEmpty { "/" },
+        sshKey = netSshKey
     )
 
     @Volatile

@@ -12,6 +12,7 @@ import com.cardboard.skybox.databinding.ActivitySetupBinding
 class SetupActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySetupBinding
+    private var sshKeyText: String = ""
 
     private val pickVideoLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -21,6 +22,27 @@ class SetupActivity : AppCompatActivity() {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: Exception) {}
             launchVr(videoUri = uri.toString())
+        }
+    }
+
+    private val pickKeyLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val text = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (text.contains("PRIVATE KEY") || text.contains("PuTTY-User-Key")) {
+                    sshKeyText = text
+                    getSharedPreferences("skybox_optics", Context.MODE_PRIVATE).edit()
+                        .putString("net_ssh_key", sshKeyText)
+                        .apply()
+                    binding.tvSshKeyStatus.text = "SSH Key: Loaded (${text.length} chars)"
+                } else {
+                    Toast.makeText(this, "Invalid key file (expected .pem / OpenSSH / .ppk)", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(this, "Failed to read key: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -48,23 +70,55 @@ class SetupActivity : AppCompatActivity() {
         binding.etNetPath.setText(prefs.getString("net_path", "/home/ubuntu/Free-360-VR-Videos"))
         binding.etStreamUrl.setText(prefs.getString("last_url", ""))
 
+        sshKeyText = prefs.getString("net_ssh_key", "") ?: ""
+        binding.tvSshKeyStatus.text = if (sshKeyText.isNotBlank()) {
+            "SSH Key: Loaded (${sshKeyText.length} chars)"
+        } else {
+            "SSH Key: None (using password)"
+        }
+
         binding.rgProtocol.setOnCheckedChangeListener { _, checkedId ->
             val p = selectedProtocol(checkedId)
             binding.etNetPort.setText(p.defaultPort.toString())
         }
 
+        binding.btnPickSshKey.setOnClickListener {
+            pickKeyLauncher.launch(arrayOf("*/*"))
+        }
+
+        binding.btnClearSshKey.setOnClickListener {
+            sshKeyText = ""
+            prefs.edit().remove("net_ssh_key").apply()
+            binding.tvSshKeyStatus.text = "SSH Key: None (using password)"
+        }
+
+        binding.btnTestNet.setOnClickListener {
+            val cfg = saveAndBuildNetConfig()
+            binding.tvNetStatus.text = "Testing ${cfg.protocol.label} ${cfg.host}:${cfg.port}..."
+            Thread {
+                val res = runCatching { NetworkClient.listDirectory(cfg) }
+                runOnUiThread {
+                    res.onSuccess { list ->
+                        binding.tvNetStatus.text = "Connected! Found ${list.size} item(s)."
+                    }.onFailure { err ->
+                        binding.tvNetStatus.text = "Error: ${err.message}"
+                    }
+                }
+            }.start()
+        }
+
         binding.btnOpenVr.setOnClickListener {
-            saveNetworkPrefs()
+            saveAndBuildNetConfig()
             launchVr()
         }
 
         binding.btnConnectNetVr.setOnClickListener {
-            saveNetworkPrefs()
+            saveAndBuildNetConfig()
             launchVr(openTab = "NETWORK", autoConnectNet = true)
         }
 
         binding.btnPickPhoneVideo.setOnClickListener {
-            saveNetworkPrefs()
+            saveAndBuildNetConfig()
             pickVideoLauncher.launch(arrayOf("video/*"))
         }
 
@@ -75,7 +129,7 @@ class SetupActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             prefs.edit().putString("last_url", url).apply()
-            saveNetworkPrefs()
+            saveAndBuildNetConfig()
             launchVr(videoUri = url)
         }
     }
@@ -89,7 +143,7 @@ class SetupActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveNetworkPrefs() {
+    private fun saveAndBuildNetConfig(): NetConfig {
         val proto = selectedProtocol()
         val host = binding.etNetHost.text?.toString()?.trim().orEmpty()
         val port = binding.etNetPort.text?.toString()?.toIntOrNull() ?: proto.defaultPort
@@ -104,7 +158,10 @@ class SetupActivity : AppCompatActivity() {
             .putString("net_user", user)
             .putString("net_pass", pass)
             .putString("net_path", path)
+            .putString("net_ssh_key", sshKeyText)
             .apply()
+
+        return NetConfig(proto, host, port, user, pass, path, sshKeyText)
     }
 
     private fun launchVr(

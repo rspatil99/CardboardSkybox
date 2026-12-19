@@ -112,15 +112,26 @@ class LocalMediaProxy {
         }
     }
 
+    private fun openSftpSession(cfg: NetConfig): com.jcraft.jsch.Session {
+        val jsch = JSch()
+        if (cfg.sshKey.isNotBlank()) {
+            val passphrase = if (cfg.pass.isNotEmpty()) cfg.pass.toByteArray() else null
+            jsch.addIdentity("sftp_key", cfg.sshKey.toByteArray(), null, passphrase)
+        }
+        val sess = jsch.getSession(cfg.user.ifEmpty { "ubuntu" }, cfg.host, cfg.port)
+        if (cfg.sshKey.isBlank() && cfg.pass.isNotEmpty()) {
+            sess.setPassword(cfg.pass)
+        }
+        sess.setConfig("StrictHostKeyChecking", "no")
+        sess.connect(8000)
+        return sess
+    }
+
     private fun querySize(cfg: NetConfig, path: String): Long {
         return try {
             when (cfg.protocol) {
                 NetProtocol.SFTP -> {
-                    val jsch = JSch()
-                    val sess = jsch.getSession(cfg.user.ifEmpty { "ubuntu" }, cfg.host, cfg.port)
-                    sess.setPassword(cfg.pass)
-                    sess.setConfig("StrictHostKeyChecking", "no")
-                    sess.connect(8000)
+                    val sess = openSftpSession(cfg)
                     val ch = sess.openChannel("sftp") as ChannelSftp
                     ch.connect(8000)
                     val sz = ch.lstat(path).size
@@ -139,11 +150,7 @@ class LocalMediaProxy {
         val buf = ByteArray(65536)
         when (cfg.protocol) {
             NetProtocol.SFTP -> {
-                val jsch = JSch()
-                val sess = jsch.getSession(cfg.user.ifEmpty { "ubuntu" }, cfg.host, cfg.port)
-                sess.setPassword(cfg.pass)
-                sess.setConfig("StrictHostKeyChecking", "no")
-                sess.connect(8000)
+                val sess = openSftpSession(cfg)
                 val ch = sess.openChannel("sftp") as ChannelSftp
                 ch.connect(8000)
                 try {
